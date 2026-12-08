@@ -1,9 +1,12 @@
 #!/bin/sh
 # Never start a service in an offline image-building root.
 [ -n "$IPKG_INSTROOT" ] && exit 0
-# Upgrades retain settings, but require trial qualification again.
+# Installing this explicitly opt-in public RC activates both recovery paths.
+# Retain enabled/autostart and all other existing settings.
 if [ "$PKG_UPGRADE" = 1 ]; then
- uci -q set pppoe-guard.main.qualified=0 && uci -q set pppoe-guard.main.mode=monitor && uci -q commit pppoe-guard || exit 1
+ for setting in mode=auto qualified=1 native=1 stale=1 retries=1; do
+  uci -q set "pppoe-guard.main.$setting" || exit 1
+ done
  # RC1/RC2 numeric target lists are not domain lists. Migrate only the
  # exact shipped defaults, preserve custom entries and require manual review.
  for fam in 4 6; do

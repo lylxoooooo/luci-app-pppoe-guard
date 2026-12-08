@@ -1,5 +1,7 @@
 # RC4 dev-2 真机验收 / Hardware acceptance
 
+> Historical dev-2 monitor-only procedure. For public RC4 automatic trial settings, see [RC4 release notes](RC4-RELEASE.md).
+
 ## 当前候选构建
 
 - Source commit: [1041fed](https://github.com/lylxoooooo/luci-app-pppoe-guard/commit/1041fed31120b20a4b3a81b3e9a37f5e176eafaa)

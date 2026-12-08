@@ -104,3 +104,31 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+
+  release-rc4:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && contains(github.event.head_commit.message, '[publish-rc4]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish exact tested RC4 artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v1.0.0-rc4 >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite'
+            exit 1
+          fi
+          mkdir release
+          gh run download "$GITHUB_RUN_ID" --name pppoe-guard-rc4-development-ipk --dir release
+          (cd release && sha256sum -c SHA256SUMS)
+          test -f release/luci-app-pppoe-guard_1.0.0~rc4_all.ipk
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/docs/RC4-RELEASE.md?ref=$GITHUB_SHA" > release-notes.md
+          test -s release-notes.md
+          gh release create v1.0.0-rc4 release/luci-app-pppoe-guard_1.0.0~rc4_all.ipk release/SHA256SUMS --target "$GITHUB_SHA" --title 'PPPoE Guard 1.0.0 RC4' --notes-file release-notes.md --prerelease --latest=false

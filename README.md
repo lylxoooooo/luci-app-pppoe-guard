@@ -6,16 +6,16 @@ Lightweight PPPoE watchdog and automatic recovery for OpenWrt/QWRT.
 
 ## 项目状态 / Status
 
-仓库初始化中。RC3-1 是已有的候选版本基准；RC4 将重点精简恢复逻辑与 LuCI 界面。尚未完成 RC3 自动恢复真机验收，本仓库当前不提供稳定版下载。
+RC4 为公开试运行候选版本，两项自动恢复默认启用。真实运营商故障恢复尚未完成验证，不是稳定版。安装前请阅读 [RC4 发布说明](docs/RC4-RELEASE.md)。
 
-Repository initialization in progress. RC3-1 is the existing candidate baseline; RC4 will focus on a simpler recovery path and a lightweight LuCI interface. Actual automatic recovery on hardware is not yet qualified. No stable release is available here.
+RC4 is a public trial candidate with both recovery paths enabled by default. Actual ISP outage recovery remains unvalidated; not a stable release. Read the release notes before installation.
 
 ## 设计原则
 
 - 不替换或修改原生 pppd、netifd、LCP 或拨号配置。
 - 原生恢复优先；人工断线、正在拨号及不确定状态不擅自干预。
 - 双栈连通性探测，有限重试与防重复执行。
-- 默认仅监控；真机验证后再启用自动恢复。
+- RC4 默认自动恢复；严格固件校验、健康基线和安全门控仍适用。可切回仅监控。
 - 简洁 LuCI 界面，详细诊断日志按需导出。
 - 不分发第三方固件或用户私人配置。
 
@@ -29,4 +29,4 @@ MIT (independent project implementation only).
 
 ## RC4 development branch
 
-`dev` is a work-in-progress candidate, not a release. UI consolidation and runtime simplification are implemented in dev-2; dev-3 fixes incident IDs and desktop layout; automated regression and hardware acceptance are required. Do not install development artifacts on a production router. Automatic recovery qualification remains unchanged.
+Development builds are not releases. Only the explicitly tagged RC4 candidate is intended for the public hardware trial. Earlier dev-2/dev-3 records are historical.
