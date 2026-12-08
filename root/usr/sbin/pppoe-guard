@@ -403,7 +403,7 @@ while :; do
     fi
    elif [ "$stack4" = failed ] && { [ "$stack6" = failed ] || [ "$stack6" = disabled ]; }; then
     good_rounds=0; [ "$bad_rounds" -ge 100000 ] || bad_rounds=$((bad_rounds+1)); state=SUSPECT
-    if [ "$incident_active" = 0 ]; then event="fault-$bootid-$now-$"; incident_active=1; fi
+    if [ "$incident_active" = 0 ]; then event="fault-$bootid-$now-$$"; incident_active=1; fi
     log WARN PROBE "round=$bad_rounds elapsed=$((probe_finished-probe_started))s v4$(cat "$R/summary4") v6$(cat "$R/summary6" 2>/dev/null)"
    else good_rounds=0; bad_rounds=0; state=DEGRADED; if [ "${last_state:-}" != "$state:$up:$stack4:$stack6:${errorclass:-unknown}" ]; then log WARN PROBE "v4$(cat "$R/summary4" 2>/dev/null) v6$(cat "$R/summary6" 2>/dev/null)"; fi; fi
   fi
