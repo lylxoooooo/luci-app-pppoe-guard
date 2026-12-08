@@ -8,6 +8,7 @@ DEC=ROOT/'root/usr/share/pppoe-guard/decision.sh'
 MOCK=r'''#!/bin/sh
 name=${0##*/}; n=$(cat "$F/step"); scenario=$CASE
 case "$name" in
+ id) [ "$*" = "-u" ] || exit 7; echo 0;;
  sleep) echo $((n+1)) > "$F/step"; exit 0;;
  sync) [ "$scenario" != logfail ]; exit $?;;
  nslookup)
@@ -94,7 +95,7 @@ esac
 def run_case(name,expected):
  with tempfile.TemporaryDirectory(prefix='pppoe-guard-test-') as d:
   f=pathlib.Path(d); b=f/'bin';b.mkdir(); (f/'step').write_text('0\n');(f/'actions').touch();(f/'ipcalls').touch();(f/'tcpcalls').touch()
-  for n in ['sleep','sync','nslookup','logger','uci','ubus','jsonfilter','ip','pidof','ping','ping6','ucode']:
+  for n in ['id','sleep','sync','nslookup','logger','uci','ubus','jsonfilter','ip','pidof','ping','ping6','ucode']:
    q=b/n;q.write_text(MOCK);q.chmod(0o755)
   for q in ['etc/config','sys/class/net/eth4','sys/class/net/pppoe-wan']:(f/q).mkdir(parents=True,exist_ok=True)
   (f/'sys/class/net/eth4/carrier').write_text('1\n');(f/'sys/class/net/pppoe-wan/ifindex').write_text('17\n');(f/'etc/config/network').write_text('fixture network\n');shutil.copy(ROOT/'root/etc/config/pppoe-guard',f/'etc/config/pppoe-guard')
@@ -121,7 +122,7 @@ def run_case(name,expected):
   if name=='dns_only': passed=passed and 'state=SUSPECT' not in log
   if name=='alternate': passed=passed and 'alternate_reachable' in (f/'runtime/summary4').read_text()
   if name=='healthy':
-   summary=(f/'runtime/summary4').read_text(); passed=passed and 'history:ok/0/' in summary and 'tcp:skip/skip' in summary
+   summary=(f/'runtime/summary4').read_text() if (f/'runtime/summary4').exists() else ''; passed=passed and 'history:ok/0/' in summary and 'tcp:skip/skip' in summary
   if name=='dnsfake': passed=passed and 'DNS resolution=unknown' in log
   if name=='healthy':
    calls=(f/'ipcalls').read_text(); tcp=(f/'tcpcalls').read_text(); passed=passed and 'from 2408:1234:5678::2 oif pppoe-wan' in calls and '2408:1234:5678::2' in tcp
