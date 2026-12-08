@@ -27,12 +27,12 @@ json.dump(d,open(p,'w'))
  f=d/'postinst';f.write_text(src)
  def test(label,v4,v6,upgrade,offline=False):
   config=d/'cfg';actions=d/'actions';actions.write_text('');keys=lambda k:'pppoe-guard.main.'+k
-  cfg={keys('target4'):v4,keys('target6'):v6,keys('mode'):'auto' if upgrade else 'monitor',keys('qualified'):'1' if upgrade else '0',keys('interval'):'60'};config.write_text(json.dumps(cfg))
+  cfg={keys('target4'):v4,keys('target6'):v6,keys('mode'):'monitor' if upgrade else 'auto',keys('qualified'):'0' if upgrade else '1',keys('native'):'0' if upgrade else '1',keys('stale'):'0' if upgrade else '1',keys('retries'):'3' if upgrade else '1',keys('enabled'):'0' if upgrade else '1',keys('autostart'):'0' if upgrade else '1',keys('interval'):'60'};config.write_text(json.dumps(cfg))
   e=dict(os.environ,PATH=str(b)+':'+os.environ['PATH'],MOCK_CONFIG=str(config),MOCK_ACTIONS=str(actions),PKG_UPGRADE=str(int(upgrade)),IPKG_INSTROOT='/image' if offline else '')
   subprocess.run(['busybox','ash',str(f)],env=e,check=True)
   out=json.loads(config.read_text());expected=cfg.copy()
   if upgrade and not offline:
-   expected[keys('mode')]='monitor';expected[keys('qualified')]='0'
+   expected.update({keys('mode'):'auto',keys('qualified'):'1',keys('native'):'1',keys('stale'):'1',keys('retries'):'1'})
    if v4==old4:expected[keys('target4')]=new
    if v6==old6:expected[keys('target6')]=new
   assert out==expected,(label,out,expected)
@@ -57,9 +57,12 @@ json.dump(d,open(p,'w'))
    if m.isdir():dirs.add(q.rstrip('/'))
    else:files[q]=(tf.extractfile(m).read(),m.mode)
   expected={k:(v,m) for k,v,m in entries(ROOT/'root')+entries(ROOT/'htdocs','www/')};assert files==expected
+  config=files['etc/config/pppoe-guard'][0].decode()
+  for key,value in {'enabled':'1','autostart':'1','mode':'auto','qualified':'1','native':'1','stale':'1','retries':'1'}.items():
+   assert f" option {key} '{value}'\n" in config
   print('PASS archive directory order / file bytes / modes',len(dirs),'dirs',len(files),'files')
  with tarfile.open(fileobj=io.BytesIO(ctrl),mode='r:gz') as tf:
-  control=tf.extractfile('./control').read().decode();assert 'Version: 1.0.0~rc3-1\n' in control
+  control=tf.extractfile('./control').read().decode();assert 'Version: 1.0.0~rc4\n' in control
   deps=next(l[9:] for l in control.splitlines() if l.startswith('Depends: ')).split(', ')
   assert len(deps)==15
   for k in ('postinst','postrm','prerm'):assert tf.getmember('./'+k).mode==0o755

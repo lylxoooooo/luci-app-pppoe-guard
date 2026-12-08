@@ -7,7 +7,7 @@ umask 077
 R=/tmp/pppoe-guard
 P=/etc/pppoe-guard-events
 C=pppoe-guard.main
-V=1.0.0-rc3-1
+V=1.0.0-rc4
 . /usr/share/pppoe-guard/decision.sh
 [ "$(id -u)" = 0 ] || exit 1
 [ ! -L "$R" ] && mkdir -p "$R" && chmod 700 "$R" || exit 1
@@ -112,10 +112,8 @@ route_ok() {
 }
 group() { case "$1" in www.taobao.com) echo ali;; www.qq.com) echo tencent;; www.baidu.com) echo baidu;; www.jd.com) echo jd;; *) echo custom;; esac; }
 # Resolve through the local configured resolver, not a hard-coded DNS service.
-# BusyBox nslookup does not expose TTL: bounded 300s refresh; 900s last-good
-# cache can show positive reachability. Only an unchanged, complete recent
-# cache (<=300s) with fresh numeric failures may support recovery if every
-# lookup fails; DNS failure alone is never outage evidence.
+# Refresh every 300s and on suspicion. Recent numeric addresses allow an
+# outage check even when DNS fails; DNS failure itself is never evidence.
 resolve_host() {
  local fam="$1" host="$2" out="$3" rr text ip old ips all
  if "valid$fam" "$host"; then printf '%s %s %s\n' "$host" "$host" "$host" >"$out"; return; fi
@@ -153,20 +151,21 @@ refresh_dns() {
   changed=1
   old=$(awk '{print $1,$2}' "$R/dns$fam" 2>/dev/null); a=$(awk '{print $1,$2}' "$R/dns-new$fam")
   if mv -f "$R/dns-new$fam" "$R/dns$fam"; then
-   if [ "$old" != "$a" ]; then reset_stack "$fam"; log INFO PROBE "IPv$fam DNS primary endpoint changed; baseline reset"; fi
+   reset_stack "$fam"
+   if [ "$old" != "$a" ]; then log INFO PROBE "IPv$fam DNS primary endpoint changed; baseline reset"; fi
    context_changed=1
    if [ "$failed" != 0 ]; then printf '0\n' >"$R/dns-time$fam"; stamp=0; fi
    log INFO PROBE "IPv$fam DNS endpoint set changed targets=$(tr '\n' ';' <"$R/dns$fam")"
   else failed=1; fi
  fi
  if [ "$failed" = 0 ]; then printf '%s\n' "$nowdns" >"$R/dns-time$fam"
- elif [ "$successes" = 0 ] && [ "$changed" = 0 ] && [ "$stamp" -gt 0 ] && [ "$((nowdns-stamp))" -le 300 ] && [ "$(cat "$R/learned$fam" 2>/dev/null)" = 1 ] && [ "$seen_healthy" = 1 ]; then result=cached
+ elif [ "$successes" = 0 ] && [ "$changed" = 0 ] && [ "$stamp" -gt 0 ] && [ "$((nowdns-stamp))" -le 300 ] && [ -s "$R/learned$fam" ] && [ "$seen_healthy" = 1 ]; then result=cached
  else result=unknown; fi
  if [ "$(cat "$R/dns-state$fam" 2>/dev/null)" != "$result" ]; then log INFO PROBE "IPv$fam DNS resolution=$result (cached requires fresh numeric evidence; unknown blocks recovery)"; fi
  printf '%s\n' "$result" >"$R/dns-state$fam"
 }
-reset_stack() { local fam="$1"; rm -f "$R"/b-"$fam"-* "$R"/last-"$fam"-* "$R/learned$fam" "$R/next-tcp$fam" "$R/summary$fam"; }
-# Stage one ICMP. Stage two TCP on learning, periodic revalidation or every suspect round.
+reset_stack() { local fam="$1"; rm -f "$R/learned$fam" "$R/summary$fam"; }
+# ICMP normally; TCP/443 only for qualification or a suspected outage.
 probe_ping() {
  local fam="$1" a="$2" out="$3" p rc trace
  trace="$out.trace"
@@ -217,70 +216,72 @@ probe_group() {
  if [ "$unknown" = 1 ]; then printf 'unknown %s\n' "$why" >"$out"; elif [ "$kind" = p ]; then printf 'fail 1\n' >"$out"; else printf 'fail 110\n' >"$out"; fi
  rm -f "$trial"
 }
-# Historic TCP results are display-only. Current failure requires fresh ICMP/TCP.
+# One compact readiness record per stack, not counters/history per target.
+# Negative evidence requires a complete current ICMP+TCP round, a previously
+# verified address set, and no unknown results. Any positive response wins.
 probe_stack() {
- local fam="$1" list="$2" i=0 host a p pr h hr n g ig=' ' tg=' ' reach=' ' pos=0 unk=0 ic=0 tc=0 current=0 pids='' state summary='' tcp=0 next key v rc kind stamp dp dr dt pp pt dnsstate
- dnsstate=$(cat "$R/dns-state$fam" 2>/dev/null); case "$dnsstate" in ok|cached) ;; *) unk=1;; esac
+ local fam="$1" list="$2" i=0 host a p pr h hr g ig=' ' tg=' ' reach=' ' pos=0 unk=0 ic=0 tc=0 current=0 pids='' state summary='' tcp=0 stamp ipos=0 tpos=0
+ local dnsstate
+ dnsstate=$(cat "$R/dns-state$fam" 2>/dev/null)
+ case "$dnsstate" in ok|cached) ;; *) unk=1;; esac
+ if [ -s "$R/learned$fam" ]; then read -r ic tc <"$R/learned$fam" || { ic=0; tc=0; }; fi
  for host in $list; do
-  i=$((i+1)); a=$(awk -v h="$host" '$1==h{print $2;exit}' "$R/dns$fam" 2>/dev/null)
-  (probe_group p "$fam" "$host" "$R/p-$fam-$i") 8>&- & pids="$pids $!"
+  i=$((i+1)); (probe_group p "$fam" "$host" "$R/p-$fam-$i") 8>&- & pids="$pids $!"
  done
  for pid in $pids; do wait "$pid" || :; done
- i=0; for host in $list; do i=$((i+1)); p=unknown; read -r p pr <"$R/p-$fam-$i" || p=unknown; [ "$p" != ok ] || pos=1; done
- next=$(cat "$R/next-tcp$fam" 2>/dev/null); next=${next:-0}
- if [ "$pos" = 0 ] || [ "$(monotime)" -ge "$next" ] || [ "$(cat "$R/learned$fam" 2>/dev/null)" != 1 ]; then
+ i=0
+ for host in $list; do
+  i=$((i+1)); p=unknown; read -r p pr <"$R/p-$fam-$i" || p=unknown
+  [ "$p" != ok ] || pos=1
+ done
+ # No background TCP refresh or display history. A positive ping on an
+ # already qualified stack is enough to keep WAN untouched.
+ if [ "$pos" = 0 ] || [ "$seen_healthy" != 1 ] || [ "$recovering" = 1 ] || [ "$attempts" -gt 0 ] || [ "$locked" = 1 ]; then
   tcp=1; i=0; pids=''
   for host in $list; do
-   i=$((i+1)); a=$(awk -v h="$host" '$1==h{print $2;exit}' "$R/dns$fam" 2>/dev/null)
-   (probe_group h "$fam" "$host" "$R/h-$fam-$i") 8>&- & pids="$pids $!"
+   i=$((i+1)); (probe_group h "$fam" "$host" "$R/h-$fam-$i") 8>&- & pids="$pids $!"
   done
   for pid in $pids; do wait "$pid" || :; done
-  printf '%s\n' "$(( $(monotime)+600 ))" >"$R/next-tcp$fam"
  fi
  stamp=$(monotime); i=0
  for host in $list; do
   i=$((i+1)); a=$(awk -v h="$host" '$1==h{print $2;exit}' "$R/dns$fam" 2>/dev/null); a=${a:--}
   p=unknown; pr=missing; h=skip; hr=skip
-  read -r p pr <"$R/p-$fam-$i" || p=unknown
-  if [ "$tcp" = 1 ]; then
-   read -r h hr <"$R/h-$fam-$i" || { h=unknown; hr=missing; }
-   printf '%s %s %s\n' "$h" "$hr" "$stamp" >"$R/last-$fam-$i"
-  fi
-  dp=skip; dr=skip; dt=0
-  if [ -r "$R/last-$fam-$i" ]; then read -r dp dr dt <"$R/last-$fam-$i" || { dp=skip; dr=skip; dt=0; }; fi
+  read -r p pr <"$R/p-$fam-$i" || { p=unknown; pr=missing; }
+  if [ "$tcp" = 1 ]; then read -r h hr <"$R/h-$fam-$i" || { h=unknown; hr=missing; }; fi
   g=$(group "$host")
-  if [ "$p" = ok ] || [ "$h" = ok ]; then pos=1; case "$reach" in *" $g "*) ;; *) reach="$reach$g "; current=$((current+1));; esac; fi
+  if [ "$p" = ok ] || [ "$h" = ok ]; then
+   pos=1; case "$reach" in *" $g "*) ;; *) reach="$reach$g "; current=$((current+1));; esac
+  fi
+  if [ "$p" = ok ] && [ "$pr" = 0 ]; then case "$ig" in *" $g "*) ;; *) ig="$ig$g "; ipos=$((ipos+1));; esac; fi
+  if [ "$h" = ok ] && [ "$hr" = 0 ]; then case "$tg" in *" $g "*) ;; *) tg="$tg$g "; tpos=$((tpos+1));; esac; fi
   [ "$p" != unknown ] && [ "$h" != unknown ] || unk=1
-  pp=0; pt=0
-  for kind in p h; do
-   case "$kind" in p) v=$p; rc=$pr;; h) v=$h; rc=$hr;; esac
-   key="$R/b-$fam-$i-$kind"; n=$(cat "$key" 2>/dev/null); n=${n:-0}
-   if [ "$dnsstate" = ok ] && [ "$v" = ok ] && [ "$rc" != refused_reachable ] && [ "$rc" != alternate_reachable ]; then [ "$n" -ge 2 ] || { n=$((n+1)); printf '%s\n' "$n" >"$key" || unk=1; }; fi
-   # Unknown/skip in a formerly learned target cannot establish a negative verdict.
-   if [ "$n" -ge 2 ]; then
-    [ "$v" != unknown ] || unk=1
-    if [ "$kind" = p ]; then pp=1; case "$ig" in *" $g "*) ;; *) ig="$ig$g "; ic=$((ic+1));; esac
-    else pt=1; case "$tg" in *" $g "*) ;; *) tg="$tg$g "; tc=$((tc+1));; esac; fi
-   fi
-  done
-  summary="$summary $host@$a=icmp:$p/$pr/$stamp,tcp:$h/$hr,history:$dp/$dr/$dt,learned:$pp/$pt"
+  summary="$summary $host@$a=icmp:$p/$pr,tcp:$h/$hr"
  done
- if [ "$ic" -ge 2 ] && [ "$tc" -ge 2 ]; then printf '1\n' >"$R/learned$fam"; else printf '0\n' >"$R/learned$fam"; fi
+ # First healthy round qualifies this address set; the main loop still
+ # requires two healthy rounds, including direct TCP during qualification.
+ if [ "$dnsstate" = ok ] && [ "$unk" = 0 ] && [ "$ipos" -ge 2 ] && [ "$tpos" -ge 2 ]; then
+  if printf '%s %s\n' "$ipos" "$tpos" >"$R/learned$fam"; then ic=$ipos; tc=$tpos; else unk=1; fi
+ elif [ "$tcp" = 1 ] && [ "$pos" = 1 ] && { [ "$seen_healthy" != 1 ] || [ "$recovering" = 1 ] || [ "$attempts" -gt 0 ] || [ "$locked" = 1 ]; }; then
+  # Historical readiness may still classify a negative round, but cannot
+  # qualify recovery/reset retries without two fresh independent groups.
+  current=0
+ fi
  state=$(classify_stack "$pos" "$unk" "$ic" "$tc")
- printf '%s\n' "$summary" >"$R/summary$fam.new" && mv -f "$R/summary$fam.new" "$R/summary$fam"
+ printf '%s\n' "mono=$stamp$summary" >"$R/summary$fam.new" && mv -f "$R/summary$fam.new" "$R/summary$fam"
  printf '%s %s %s %s\n' "$state" "$ic" "$tc" "$current" >"$R/stack$fam"
 }
 run_probes() {
  local p4 p6 oldsrc force="${1:-0}"
- context_changed=0
+ probe_started=$(monotime); context_changed=0
  oldsrc=${src6:-}; src6=
  if [ "$v6conf" != 0 ]; then src6=$(source6) || src6=; fi
  if [ "$src6" != "$oldsrc" ]; then
   reset_stack 6; context_changed=1
   log INFO STATE 'IPv6 source context changed; rebuilding baseline (address redacted)'
  fi
- # On suspected outage refresh DNS; if resolver fails, cached positives still
- # count as reachability, but negative evidence is unknown, never failed.
+ # Re-resolve on a suspect round. Only a complete recent cache may
+ # support negative numeric evidence when every lookup fails.
  [ "$bad_rounds" = 0 ] || force=1
  refresh_dns 4 "$targets4" "$force"
  if [ "$v6conf" != 0 ]; then refresh_dns 6 "$targets6" "$force"; fi
@@ -294,6 +295,7 @@ run_probes() {
   stack6=unknown; ic6=0; tc6=0; current6=0; seen_healthy=0; good_rounds=0; bad_rounds=0
   reset_stack 6; printf 'context_changed\n' >"$R/summary6"
  fi
+ probe_finished=$(monotime)
  if [ "${prev_baseline:-}" != "$ic4/$tc4,$ic6/$tc6" ]; then log INFO PROBE "baseline_changed v4=$ic4/$tc4 v6=$ic6/$tc6"; prev_baseline="$ic4/$tc4,$ic6/$tc6"; fi
 }
 # State is persisted across procd restart within same boot. No new attempts when
@@ -307,6 +309,16 @@ cache_gate() {
  ds=$(cat "$R/dns-state$fam" 2>/dev/null); stamp=$(cat "$R/dns-time$fam" 2>/dev/null); stamp=${stamp:-0}
  agecache=$(( $(monotime)-stamp )); [ "$stamp" -gt 0 ] && [ "$agecache" -ge 0 ] && [ "$agecache" -le 300 ] && { [ "$ds" = ok ] || [ "$ds" = cached ]; }
 }
+# The second completed failure round is the fresh confirmation. Avoid a
+# third identical round; reject slow/stale evidence and any context change.
+fresh_failure() {
+ local t elapsed since window
+ t=$(monotime); elapsed=$((t-probe_started)); since=$((t-probe_finished)); window=$((8*(tout+2)+12))
+ [ "$context_changed" = 0 ] && [ "$seen_healthy" = 1 ] && [ "$stack4" = failed ] &&
+ { [ "$stack6" = failed ] || [ "$stack6" = disabled ]; } &&
+ [ "$elapsed" -ge 0 ] && [ "$elapsed" -le "$window" ] && [ "$since" -ge 0 ] && [ "$since" -le 10 ] &&
+ cache_gate 4 && { [ "$v6conf" = 0 ] || { cache_gate 6 && [ -n "$src6" ] && [ "$(source6)" = "$src6" ]; }; }
+}
 execute_action() {
  local act="$1" before_idx="$idx" before_age="$age" olddev="$dev" rc rc2
  # Recheck compatibility, config, carrier, live state and same session immediately before action.
@@ -314,26 +326,25 @@ execute_action() {
  case "$act" in
  native) [ "$up" = false ] && [ "$native_evidence" = 1 ] && ! pidof pppd >/dev/null 2>&1 || { log WARN PROTECTION 'native gate changed' 1; return; };;
  stale) [ "$up" = true ] && [ "$idx" = "$before_idx" ] && [ "$dev" = "$olddev" ] && [ "$age" -ge "$before_age" ] || { log WARN PROTECTION 'session changed' 1; return; }
-  run_probes 1
-  [ "$context_changed" = 0 ] && [ "$seen_healthy" = 1 ] && [ "$stack4" = failed ] && { [ "$stack6" = failed ] || [ "$stack6" = disabled ]; } || { log WARN PROTECTION 'fresh probe no longer confirms fault' 1; bad_rounds=0; return; };;
+  fresh_failure || { log WARN PROTECTION 'latest completed round not fresh or no longer confirms fault' 1; bad_rounds=0; return; };;
  *) return;; esac
  [ "$logok" = 1 ] || return
  now=$(monotime); attempts=$((attempts+1)); next_action=$((now+cooldown*attempts)); [ "$attempts" -lt "$retries" ] || locked=1
  save_guard || { logok=0; return; }
  # Mark before writing intent so concurrent UI clear cannot remove the journal.
  printf '%s\n' "$event" >"$R/inflight" || { logok=0; return; }
- log WARN DECISION "action=$act dns4=$(cat "$R/dns-state4" 2>/dev/null) dns6=$(cat "$R/dns-state6" 2>/dev/null) up=$up pending=$pending carrier=$carrier autostart=$autostart age=$age err=$errorclass stack4=$stack4 stack6=$stack6 baseline4=$ic4/$tc4 baseline6=$ic6/$tc6 failures=$bad_rounds attempt=$attempts cooldown=$((cooldown*attempts))" 1 || return
+ log WARN DECISION "action=$act dns4=$(cat "$R/dns-state4" 2>/dev/null) dns6=$(cat "$R/dns-state6" 2>/dev/null) up=$up pending=$pending carrier=$carrier autostart=$autostart age=$age err=$errorclass stack4=$stack4 stack6=$stack6 baseline4=$ic4/$tc4 baseline6=$ic6/$tc6 failures=$bad_rounds probe_elapsed=$((${probe_finished:-now}-${probe_started:-now}))s attempt=$attempts cooldown=$((cooldown*attempts))" 1 || return
  log WARN PROBE "dev=$dev ifindex=$idx v4$(cat "$R/summary4" 2>/dev/null) v6$(cat "$R/summary6" 2>/dev/null)" 1 || return
  for detail in "$R"/p-*.detail "$R"/h-*.detail; do [ ! -f "$detail" ] || log WARN PROBE "endpoint_attempts ${detail##*/} $(cat "$detail")" 1 || return; done
  # Commit intent before touching WAN. An unfinished transaction is never replayed.
  if [ "$act" = stale ]; then commands="ubus -t 3 call network.interface.wan down {}; ubus -t 3 call network.interface.wan up {}"; else commands="ubus -t 3 call network.interface.wan up {}"; fi
  log INFO ACTION "intent=$act commands=$commands" 1 || return
-  # Logging/sync and extra probe may take time. Check intent and session again.
+  # Logging/sync may take time. Check intent, freshness and session again.
  if ! safe_config || ! read_status || [ "$carrier" != 1 ] || [ "$available" != true ] || [ "$autostart" != true ] || [ "$pending" != false ] || { [ "$errorclass" = other ] || [ "$errorclass" = auth ]; }; then
   rm -f "$R/inflight"; log WARN PROTECTION 'last gate denied after intent' 1; return
  fi
  if [ "$act" = stale ]; then
-  [ "$up" = true ] && [ "$idx" = "$before_idx" ] && [ "$age" -ge "$before_age" ] && cache_gate 4 && { [ "$v6conf" = 0 ] || cache_gate 6; } && { [ "$v6conf" = 0 ] || { [ -n "$src6" ] && [ "$(source6)" = "$src6" ]; }; } || { rm -f "$R/inflight"; log WARN PROTECTION 'last session changed' 1; return; }
+  [ "$up" = true ] && [ "$idx" = "$before_idx" ] && [ "$dev" = "$olddev" ] && [ "$age" -ge "$before_age" ] && fresh_failure || { rm -f "$R/inflight"; log WARN PROTECTION 'last session changed' 1; return; }
  else
   [ "$up" = false ] && [ "$native_evidence" = 1 ] && ! pidof pppd >/dev/null 2>&1 || { rm -f "$R/inflight"; log WARN PROTECTION 'last native gate changed' 1; return; }
  fi
@@ -358,7 +369,7 @@ execute_action() {
 trap 'exit 0' TERM INT HUP
 trap '[ "$state" = INVALID_CONFIG ] || state=STOPPED; status 2>/dev/null; log INFO SERVICE stopped' EXIT
 rm -f "$R"/b-* "$R"/p-* "$R"/t-* "$R"/h-* "$R"/summary[46] "$R"/stack[46] "$R"/learned[46] "$R"/next-tcp[46] "$R"/last-* "$R"/dns[46] "$R"/dns-time[46] "$R"/dns-state[46]
-state=STARTING; total=0; dns=unknown; reason=waiting; next_dns=0; mode=monitor; qualified=0; compatible=0; up=unknown; pending=unknown; carrier=unknown; age=0; stack4=unknown; stack6=unknown; ic4=0; tc4=0; ic6=0; tc6=0; bad_rounds=0; attempts=0; next_action=0; locked=0; seen_healthy=0; recovering=0; good_rounds=0; offline_since=0; previous=none; online_since=0; session_idx=0; last_age=0; start=$now
+state=STARTING; total=0; dns=unknown; reason=waiting; probe_started=0; probe_finished=0; mode=monitor; qualified=0; compatible=0; up=unknown; pending=unknown; carrier=unknown; age=0; stack4=unknown; stack6=unknown; ic4=0; tc4=0; ic6=0; tc6=0; bad_rounds=0; attempts=0; next_action=0; locked=0; seen_healthy=0; recovering=0; good_rounds=0; offline_since=0; previous=none; online_since=0; session_idx=0; last_age=0; start=$now
 if [ -f "$R/total" ]; then read -r total <"$R/total" || total=0; case "$total" in ''|*[!0-9]*) total=0;; esac; fi
 if [ -f "$R/guard.state" ]; then read -r attempts next_action locked <"$R/guard.state" || locked=1; validint "$attempts" 0 3 || { attempts=0; locked=1; }; case "$next_action" in ''|*[!0-9]*) next_action=0; locked=1;; esac; case "$locked" in 0|1) ;; *) locked=1;; esac; fi
 if [ -e "$R/inflight" ]; then locked=1; log WARN PROTECTION 'interrupted action; no replay; requires healthy baseline' 1; fi
@@ -381,10 +392,9 @@ while :; do
    run_probes
    if [ "$stack4" = healthy ] && { [ "$stack6" = healthy ] || [ "$stack6" = disabled ]; }; then
     bad_rounds=0; [ "$good_rounds" -ge 2 ] || good_rounds=$((good_rounds+1)); state=HEALTHY
-    if [ "$now" -ge "$next_dns" ]; then
-     if timeout -k 1 3 nslookup example.com 127.0.0.1 >/dev/null 2>&1; then dns=healthy; else dns=unknown; fi
-     log INFO PROBE "local_dns=$dns diagnostic_only"; next_dns=$((now+600))
-    fi
+    # Domain resolution is already measured by the actual website probes.
+    dns=unknown
+    if [ "$(cat "$R/dns-state4" 2>/dev/null)" = ok ] && { [ "$stack6" = disabled ] || [ "$(cat "$R/dns-state6" 2>/dev/null)" = ok ]; }; then dns=healthy; fi
     if [ "$(cat "$R/dns-state4" 2>/dev/null)" = ok ] && { [ "$stack6" = disabled ] || [ "$(cat "$R/dns-state6" 2>/dev/null)" = ok ]; } && [ "$good_rounds" -ge 2 ] && [ "$current4" -ge 2 ] && { [ "$stack6" = disabled ] || [ "$current6" -ge 2 ]; } && [ "$ic4" -ge 2 ] && [ "$tc4" -ge 2 ] && { [ "$stack6" = disabled ] || { [ "$ic6" -ge 2 ] && [ "$tc6" -ge 2 ]; }; }; then
      if [ "$seen_healthy" != 1 ]; then log INFO PROBE "baseline_qualified v4$(cat "$R/summary4") v6$(cat "$R/summary6" 2>/dev/null)"; fi
      seen_healthy=1
@@ -394,7 +404,7 @@ while :; do
    elif [ "$stack4" = failed ] && { [ "$stack6" = failed ] || [ "$stack6" = disabled ]; }; then
     good_rounds=0; [ "$bad_rounds" -ge 100000 ] || bad_rounds=$((bad_rounds+1)); state=SUSPECT
     if [ "$incident_active" = 0 ]; then event="fault-$bootid-$now-$$"; incident_active=1; fi
-    log WARN PROBE "round=$bad_rounds v4$(cat "$R/summary4") v6$(cat "$R/summary6" 2>/dev/null)"
+    log WARN PROBE "round=$bad_rounds elapsed=$((probe_finished-probe_started))s v4$(cat "$R/summary4") v6$(cat "$R/summary6" 2>/dev/null)"
    else good_rounds=0; bad_rounds=0; state=DEGRADED; if [ "${last_state:-}" != "$state:$up:$stack4:$stack6:${errorclass:-unknown}" ]; then log WARN PROBE "v4$(cat "$R/summary4" 2>/dev/null) v6$(cat "$R/summary6" 2>/dev/null)"; fi; fi
   fi
  else

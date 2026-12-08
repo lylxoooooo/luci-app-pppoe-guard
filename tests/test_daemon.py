@@ -7,6 +7,7 @@ SRC=(ROOT/'root/usr/sbin/pppoe-guard').read_text()
 DEC=ROOT/'root/usr/share/pppoe-guard/decision.sh'
 MOCK=r'''#!/bin/sh
 name=${0##*/}; n=$(cat "$F/step"); scenario=$CASE
+printf '%s %s %s\n' "$n" "$name" "$*" >> "$F/probecalls"
 case "$name" in
  id) [ "$*" = "-u" ] || exit 7; echo 0;;
  sleep) echo $((n+1)) > "$F/step"; exit 0;;
@@ -28,16 +29,20 @@ case "$name" in
   case "$*" in *'changes '*) [ "$scenario" = uncommitted ] && [ "$n" -ge 5 ] && echo 'modified'; exit 0;; esac
   key=${3##*.}; case "$3" in
   network.wan.proto) echo pppoe;; network.wan.device|network.wan.ifname) echo eth4;; network.wan.ipv6) [ "$scenario" = ipv4only ] && echo 0 || echo auto;;
-  pppoe-guard.main.*) case "$key" in enabled|native|stale) echo 1;; qualified) [ "$scenario" = unqualified ] && echo 0 || echo 1;; mode) [ "$scenario" = monitor ] && echo monitor || echo auto;; startup|grace) echo 60;; settle) echo 30;; interval) echo 15;; timeout) echo 1;; failures) echo 2;; cooldown) echo 120;; retries) echo 1;; target4) echo 'www.baidu.com www.taobao.com www.jd.com www.qq.com';; target6) if [ "$scenario" = same_provider ]; then echo 'custom1.example custom2.example'; else echo 'www.baidu.com www.taobao.com www.jd.com www.qq.com'; fi;; *) exit 1;; esac;; *) exit 1;; esac;;
+  pppoe-guard.main.*) case "$key" in enabled) echo 1;; native) [ "$scenario" = native_disabled ] && echo 0 || echo 1;; stale) [ "$scenario" = stale_disabled ] && echo 0 || echo 1;; qualified) [ "$scenario" = unqualified ] && echo 0 || echo 1;; mode) [ "$scenario" = monitor ] && echo monitor || echo auto;; startup|grace) echo 60;; settle) echo 30;; interval) echo 15;; timeout) echo 1;; failures) echo 2;; cooldown) echo 120;; retries) echo 1;; target4) echo 'www.baidu.com www.taobao.com www.jd.com www.qq.com';; target6) if [ "$scenario" = same_provider ]; then echo 'custom1.example custom2.example'; else echo 'www.baidu.com www.taobao.com www.jd.com www.qq.com'; fi;; *) exit 1;; esac;; *) exit 1;; esac;;
  ubus)
   case "$5" in
-   down|up) echo "$5" >> "$F/actions"; if [ "$scenario" = upfail ] && [ "$5" = up ]; then exit 1; fi; exit 0;;
+   down|up) echo "$5" >> "$F/actions"; echo "$n $5" >> "$F/actionsteps"; if [ "$scenario" = upfail ] && [ "$5" = up ]; then exit 1; fi; exit 0;;
    status)
     if [ "$scenario" = invalidstatus ] && [ "$n" -ge 5 ]; then echo '{"up":true}'; exit 0; fi
     up=true; pending=false; auto=true; avail=true; err='[]'; age=$((n*60+3600));
+    if [ "$scenario" = manual_race ] && [ "$n" -ge 6 ]; then
+     c=$(cat "$F/statuscount" 2>/dev/null); c=${c:-0}; echo $((c+1)) > "$F/statuscount"
+     [ "$c" -eq 0 ] || auto=false
+    fi
     if [ "$n" -ge 5 ]; then
-     case "$scenario" in native|auth|manual|pending|native_active|noevidence|boot_offline) up=false; age=0;; esac
-     case "$scenario" in native|native_active|manual|pending) err='[{"code":"HANGUP"}]';; auth) err='[{"code":"PEER_AUTH_FAILED"}]';; esac
+     case "$scenario" in native|native_disabled|auth|manual|pending|native_active|noevidence|boot_offline) up=false; age=0;; esac
+     case "$scenario" in native|native_disabled|native_active|manual|pending) err='[{"code":"HANGUP"}]';; auth) err='[{"code":"PEER_AUTH_FAILED"}]';; esac
      [ "$scenario" != manual ] || auto=false
      [ "$scenario" != pending ] || pending=true
     fi
@@ -71,8 +76,10 @@ case "$name" in
  pidof)
   if [ "$scenario" = native_active ] && [ "$n" -ge 5 ]; then echo 123; exit 0; fi; exit 1;;
  ping|ping6|ucode)
-  fail=0; [ "$n" -lt 5 ] || case "$scenario" in stale|monitor|unqualified|upfail|retries|logfail|uncommitted|bindunknown|icmp_only|ipv4only|partial|same_provider|routeunknown|v6unavailable|sourcelost|sourceambiguous|sourcedeprecated|wrongv6route|sourcechange|dns_outage|dns_partial|cdnchange|alternate) fail=1;; esac
+  fail=0; [ "$n" -lt 5 ] || case "$scenario" in stale|stale_disabled|manual_race|monitor|unqualified|upfail|retries|logfail|uncommitted|bindunknown|icmp_only|ipv4only|partial|same_provider|routeunknown|v6unavailable|sourcelost|sourceambiguous|sourcedeprecated|wrongv6route|sourcechange|dns_outage|dns_partial|cdnchange|alternate) fail=1;; esac
   if [ "$scenario" = dns_expired ] && [ "$n" -ge 8 ]; then fail=1; fi
+  if [ "$scenario" = transient ] && [ "$n" = 5 ]; then fail=1; fi
+  if [ "$scenario" = single_site ] && [ "$n" -ge 5 ]; then case " $* " in *" 110.242.70.1 "*|*" 2408:871a::1 "*) fail=1;; esac; fi
   [ "$scenario" != stale ] || ! grep -q '^up$' "$F/actions" || fail=0
   if [ "$scenario" = partial ]; then [ "$name" != ping6 ] || fail=0; [ "$name" != ucode ] || [ "$2" != 6 ] || fail=0; fi
   [ "$scenario" != icmp_only ] || [ "$name" != ucode ] || fail=0
@@ -94,7 +101,7 @@ esac
 '''
 def run_case(name,expected):
  with tempfile.TemporaryDirectory(prefix='pppoe-guard-test-') as d:
-  f=pathlib.Path(d); b=f/'bin';b.mkdir(); (f/'step').write_text('0\n');(f/'actions').touch();(f/'ipcalls').touch();(f/'tcpcalls').touch()
+  f=pathlib.Path(d); b=f/'bin';b.mkdir(); (f/'step').write_text('0\n');(f/'actions').touch();(f/'ipcalls').touch();(f/'tcpcalls').touch();(f/'probecalls').touch();(f/'actionsteps').touch()
   for n in ['id','sleep','sync','nslookup','logger','uci','ubus','jsonfilter','ip','pidof','ping','ping6','ucode']:
    q=b/n;q.write_text(MOCK);q.chmod(0o755)
   for q in ['etc/config','sys/class/net/eth4','sys/class/net/pppoe-wan']:(f/q).mkdir(parents=True,exist_ok=True)
@@ -131,6 +138,11 @@ def run_case(name,expected):
   status=(f/'runtime/status').read_text() if (f/'runtime/status').exists() else ''
   passed=out.returncode==0 and actions==expected and ('state=HEALTHY' in log or name in {'carrier','pause','boot_offline'} or (name in {'v6unavailable','dnsfake'} and 'state=DEGRADED' in log))
   if expected and 'ACTION intent=' not in log: passed=False
+  if expected:
+   # Every recovery intent must carry a valid fault/offline incident ID.
+   intents=[line for line in log.splitlines() if ' ACTION intent=' in line]
+   prefix='offline' if name=='native' else 'fault'
+   passed=passed and bool(intents) and all(re.search(r'\bevent='+prefix+r'-[0-9a-f]+-\d+-\d+\s',line) for line in intents)
   if name=='stale' and 'healthy verified' not in log: passed=False
   if name=='cdnchange': passed=passed and log.count('DNS primary endpoint changed')>=3
   if name=='dns_outage': passed=passed and 'DNS resolution=cached' in log and 'dns4=cached' in log
@@ -139,7 +151,19 @@ def run_case(name,expected):
   if name=='dns_only': passed=passed and 'state=SUSPECT' not in log
   if name=='alternate': passed=passed and 'alternate_reachable' in (f/'runtime/summary4').read_text()
   if name=='healthy':
-   summary=(f/'runtime/summary4').read_text() if (f/'runtime/summary4').exists() else ''; passed=passed and 'history:ok/0/' in summary and 'tcp:skip/skip' in summary
+   summary=(f/'runtime/summary4').read_text() if (f/'runtime/summary4').exists() else ''
+   calls=(f/'probecalls').read_text().splitlines()
+   passed=passed and 'history:' not in summary and 'tcp:skip/skip' in summary and not any(int(x.split()[0])>=3 and x.split()[1]=='ucode' for x in calls)
+   passed=passed and not any('example.com' in x and 'nslookup' in x for x in calls)
+  if name=='stale':
+   # Second failed round is the final confirmation; exactly one WAN action
+   # pair, with no third probe round before it.
+   calls=(f/'probecalls').read_text().splitlines()
+   step=int((f/'actionsteps').read_text().split()[0]) if actions else -1
+   passed=passed and step==6 and sum(x.startswith('6 ucode ') for x in calls)==8
+  if name=='transient': passed=passed and 'state=SUSPECT' in log and 'ACTION intent=' not in log
+  if name=='manual_race': passed=passed and 'final gate denied' in log
+  if name=='single_site': passed=passed and 'state=SUSPECT' not in log
   if name=='dnsfake': passed=passed and 'DNS resolution=unknown' in log
   if name=='healthy':
    calls=(f/'ipcalls').read_text(); tcp=(f/'tcpcalls').read_text(); passed=passed and 'from 2408:1234:5678::2 oif pppoe-wan' in calls and '2408:1234:5678::2' in tcp
@@ -149,7 +173,7 @@ def run_case(name,expected):
   if name=='logfail'  and 'intent=stale' in log: passed=False
   if not passed: return name,False,f'expected {expected} got {actions}; rc={out.returncode}\n{out.stderr[-1000:]}\n{log[-2500:]}\n{status}'
   return name,True,f'actions={actions}'
-CASES={'healthy':[], 'stale':['down','up'], 'native':['up'], 'native_normal':[], 'native_active':[], 'manual':[], 'pending':[], 'auth':[], 'noevidence':[], 'boot_offline':[], 'monitor':[], 'unqualified':[], 'mismatch':[], 'icmp_only':[], 'partial':[], 'ipv4only':['down','up'], 'routeunknown':[], 'v6unavailable':[], 'bindunknown':[], 'same_provider':[], 'logfail':[], 'retries':['down','up'], 'upfail':['down','up'], 'uncommitted':[], 'carrier':[], 'pause':[], 'dns':[], 'invalidstatus':[], 'sourcechange':[], 'sourcelost':[], 'sourceambiguous':[], 'sourcedeprecated':[], 'wrongv6route':[], 'dns_outage':['down','up'], 'dns_only':[], 'dns_expired':[], 'dns_partial':[], 'cdnchange':[], 'duplicate_dns':[], 'dnsfake':[], 'alternate':[]}
+CASES={'healthy':[], 'stale':['down','up'], 'native':['up'], 'native_normal':[], 'native_active':[], 'manual':[], 'pending':[], 'auth':[], 'noevidence':[], 'boot_offline':[], 'monitor':[], 'unqualified':[], 'mismatch':[], 'icmp_only':[], 'partial':[], 'ipv4only':['down','up'], 'routeunknown':[], 'v6unavailable':[], 'bindunknown':[], 'same_provider':[], 'logfail':[], 'retries':['down','up'], 'upfail':['down','up'], 'uncommitted':[], 'carrier':[], 'pause':[], 'dns':[], 'invalidstatus':[], 'sourcechange':[], 'sourcelost':[], 'sourceambiguous':[], 'sourcedeprecated':[], 'wrongv6route':[], 'dns_outage':['down','up'], 'dns_only':[], 'dns_expired':[], 'dns_partial':[], 'cdnchange':[], 'duplicate_dns':[], 'dnsfake':[], 'alternate':[], 'transient':[], 'single_site':[], 'manual_race':[], 'native_disabled':[], 'stale_disabled':[]}
 if __name__=='__main__':
  import sys
  selected=sys.argv[1:] or list(CASES)

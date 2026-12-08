@@ -24,7 +24,7 @@ lock() { exec 8>"$R/log.lock"; flock -x -w 3 8 || fail busy; }
 unlock() { flock -u 8; }
 case "$method" in
  status)
-  json_init; json_add_string result ok; json_add_string version 1.0.0-rc3-1
+  json_init; json_add_string result ok; json_add_string version 1.0.0-rc4
   json_add_string configured_enabled "$(uci -q get pppoe-guard.main.enabled)"
   json_add_string configured_autostart "$(uci -q get pppoe-guard.main.autostart)"
   [ -e "$R/pause" ] && json_add_string paused 1 || json_add_string paused 0
@@ -39,8 +39,6 @@ case "$method" in
    done <"$R/status"
   fi
   json_add_string now "$mono"
-  json_add_string summary4 "$(cat "$R/summary4" 2>/dev/null | head -c 2048)"
-  json_add_string summary6 "$(cat "$R/summary6" 2>/dev/null | head -c 2048)"
   json_dump;;
  recent)
   lock; result=$(tail -c 12288 "$R/run.log" 2>/dev/null); if [ -z "$result" ]; then result=$(tail -c 12288 "$P/events.log" 2>/dev/null); fi; unlock
@@ -51,7 +49,7 @@ case "$method" in
   token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || fail unavailable
   case "$token" in ''|*[!a-f0-9-]*) fail unavailable;; esac
   {
-   printf 'PPPoE Guard 1.0.0-rc3-1\nExport UTC/local: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+   printf 'PPPoE Guard 1.0.0-rc4\nExport UTC/local: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
    printf 'Firmware: '; grep '^DISTRIB_RELEASE=' /etc/openwrt_release 2>/dev/null
    printf 'Build epoch: '; cat /etc/sbe-build-epoch 2>/dev/null
    printf '=== Configuration (allowlist) ===\n'
