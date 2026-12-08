@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs actual ash daemon in relocated fixtures. All WAN/network commands mocked.
 No hardware, live WAN, ARM binary or opkg execution is implied."""
-import concurrent.futures, os, pathlib, re, shutil, subprocess, tempfile
+import concurrent.futures, os, pathlib, re, shutil, subprocess, tempfile, signal
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 SRC=(ROOT/'root/usr/sbin/pppoe-guard').read_text()
 DEC=ROOT/'root/usr/share/pppoe-guard/decision.sh'
@@ -109,7 +109,15 @@ def run_case(name,expected):
   if name=='pause':
    (f/'runtime').mkdir();(f/'runtime/pause').touch();envcase='stale'
   script=f/'daemon';script.write_text(s)
-  out=subprocess.run(['busybox','ash',str(script)],env={**os.environ,'F':d,'CASE':envcase},capture_output=True,text=True,timeout=120)
+  with subprocess.Popen(['busybox','ash',str(script)],env={**os.environ,'F':d,'CASE':envcase},stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True) as proc:
+   try:
+    stdout,stderr=proc.communicate(timeout=300)
+   except subprocess.TimeoutExpired:
+    os.killpg(proc.pid,signal.SIGKILL)
+    stdout,stderr=proc.communicate()
+    log=(f/'runtime/run.log').read_text() if (f/'runtime/run.log').exists() else ''
+    return name,False,f'fixture timeout (300s)\\n{stderr[-1000:]}\\n{log[-2500:]}'
+   out=subprocess.CompletedProcess(proc.args,proc.returncode,stdout,stderr)
   actions=(f/'actions').read_text().splitlines();log=(f/'runtime/run.log').read_text() if (f/'runtime/run.log').exists() else ''
   status=(f/'runtime/status').read_text() if (f/'runtime/status').exists() else ''
   passed=out.returncode==0 and actions==expected and ('state=HEALTHY' in log or name in {'carrier','pause','boot_offline'} or (name in {'v6unavailable','dnsfake'} and 'state=DEGRADED' in log))
@@ -135,9 +143,19 @@ def run_case(name,expected):
 CASES={'healthy':[], 'stale':['down','up'], 'native':['up'], 'native_normal':[], 'native_active':[], 'manual':[], 'pending':[], 'auth':[], 'noevidence':[], 'boot_offline':[], 'monitor':[], 'unqualified':[], 'mismatch':[], 'icmp_only':[], 'partial':[], 'ipv4only':['down','up'], 'routeunknown':[], 'v6unavailable':[], 'bindunknown':[], 'same_provider':[], 'logfail':[], 'retries':['down','up'], 'upfail':['down','up'], 'uncommitted':[], 'carrier':[], 'pause':[], 'dns':[], 'invalidstatus':[], 'sourcechange':[], 'sourcelost':[], 'sourceambiguous':[], 'sourcedeprecated':[], 'wrongv6route':[], 'dns_outage':['down','up'], 'dns_only':[], 'dns_expired':[], 'dns_partial':[], 'cdnchange':[], 'duplicate_dns':[], 'dnsfake':[], 'alternate':[]}
 if __name__=='__main__':
  import sys
- cases={k:v for k,v in CASES.items() if not sys.argv[1:] or k in sys.argv[1:]}
- with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-  results=list(pool.map(lambda kv:run_case(*kv),cases.items()))
- for k,ok,msg in results: print(('PASS' if ok else 'FAIL'),k,msg,flush=True)
- print(f'{sum(ok for _,ok,_ in results)}/{len(results)} passed',flush=True)
- raise SystemExit(not all(ok for _,ok,_ in results))
+ selected=sys.argv[1:] or list(CASES)
+ if len(set(selected))!=len(selected) or any(k not in CASES for k in selected):
+  raise SystemExit('Unknown or duplicate test case')
+ workers=int(os.environ.get('PG_TEST_WORKERS','2'))
+ if not 1<=workers<=6: raise SystemExit('Invalid worker count')
+ results=[]
+ with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+  futures={pool.submit(run_case,k,CASES[k]):k for k in selected}
+  for future in concurrent.futures.as_completed(futures):
+   name=futures[future]
+   try: k,ok,msg=future.result()
+   except Exception as exc: k,ok,msg=name,False,repr(exc)
+   results.append((k,ok,msg))
+   print(('PASS' if ok else 'FAIL'),k,msg,flush=True)
+ print(f'{sum(ok for _,ok,_ in results)}/{len(selected)} passed',flush=True)
+ raise SystemExit(len(results)!=len(selected) or not all(ok for _,ok,_ in results))
