@@ -1,5 +1,5 @@
 Package: luci-app-pppoe-guard
-Version: 1.0.0~rc4~dev-1
+Version: 1.0.0~rc4~dev-2
 Architecture: all
 Depends: luci-base, rpcd, procd, uci, ubus, jsonfilter, jshn, busybox, ucode, ucode-mod-socket, ip-full, flock, coreutils-timeout, coreutils-base64, ppp-mod-pppoe
 Section: luci

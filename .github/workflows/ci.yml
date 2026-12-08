@@ -25,6 +25,7 @@ jobs:
           - 'native_active unqualified bindunknown pause wrongv6route dnsfake'
           - 'manual mismatch same_provider dns dns_outage alternate'
           - 'pending icmp_only logfail invalidstatus dns_only'
+          - 'transient single_site manual_race native_disabled stale_disabled'
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

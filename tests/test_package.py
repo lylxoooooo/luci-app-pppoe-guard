@@ -59,7 +59,7 @@ json.dump(d,open(p,'w'))
   expected={k:(v,m) for k,v,m in entries(ROOT/'root')+entries(ROOT/'htdocs','www/')};assert files==expected
   print('PASS archive directory order / file bytes / modes',len(dirs),'dirs',len(files),'files')
  with tarfile.open(fileobj=io.BytesIO(ctrl),mode='r:gz') as tf:
-  control=tf.extractfile('./control').read().decode();assert 'Version: 1.0.0~rc4~dev-1\n' in control
+  control=tf.extractfile('./control').read().decode();assert 'Version: 1.0.0~rc4~dev-2\n' in control
   deps=next(l[9:] for l in control.splitlines() if l.startswith('Depends: ')).split(', ')
   assert len(deps)==15
   for k in ('postinst','postrm','prerm'):assert tf.getmember('./'+k).mode==0o755

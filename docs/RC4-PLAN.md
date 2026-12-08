@@ -18,3 +18,13 @@
 - Verify ordinary native recovery, both outage modes, DNS/CDN changes, partial stack failure, configuration changes, upgrades and real hardware behavior.
 
 No release until CI and hardware qualification. Historical RC3 source checksums and reports describe the imported baseline, not the dev branch.
+
+## Milestone 2 implementation (dev-2)
+
+- Compact per-stack readiness evidence; remove per-target historical counters, timestamps and periodic TCP checks.
+- Normal qualified rounds use ICMP. On no positive evidence, run TCP/443. Both healthy and suspect evidence remain bound to WAN.
+- Second consecutive failed round is the final fresh confirmation. Recheck WAN session, source, DNS cache age, configuration and manual-disconnect state before and after durable intent logging. Stale results block recovery.
+- Keep prior native-link-exit evidence, no active pppd, cooldown, retry budget and journal semantics.
+- Fresh-install defaults: startup 60s, settle 30s, native grace 60s, interval 15s, two failed rounds. Keep existing settings on upgrade and reset to monitor. These are candidate values, not measured factory timings.
+- Added regression scenarios for transient loss, single-site failure, manual-disconnect race and each independent recovery switch. Normal healthy probe count and absence of a third full fault round are checked by the fixture.
+- Existing mock suite and package/browser tests must pass. No measured real-world recovery latency or hardware qualification yet.
