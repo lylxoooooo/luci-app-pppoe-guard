@@ -28,3 +28,9 @@ No release until CI and hardware qualification. Historical RC3 source checksums 
 - Fresh-install defaults: startup 60s, settle 30s, native grace 60s, interval 15s, two failed rounds. Keep existing settings on upgrade and reset to monitor. These are candidate values, not measured factory timings.
 - Added regression scenarios for transient loss, single-site failure, manual-disconnect race and each independent recovery switch. Normal healthy probe count and absence of a third full fault round are checked by the fixture.
 - Existing mock suite and package/browser tests must pass. No measured real-world recovery latency or hardware qualification yet.
+
+## Milestone 3 (dev-3)
+
+- Fix the missing shell PID expansion in stale-online incident IDs; add recovery-intent format assertions to the existing mock scenarios.
+- Widen desktop content to 1280px and compact desktop spacing; test actual desktop width and retain mobile overflow and dark-theme checks.
+- Bump package, daemon and RPC version consistently. No change to probe, decision, WAN action or upgrade qualification policies. CI and controlled hardware qualification remain required; historical dev-2 artifact records remain unchanged.

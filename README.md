@@ -29,4 +29,4 @@ MIT (independent project implementation only).
 
 ## RC4 development branch
 
-`dev` is a work-in-progress candidate, not a release. UI consolidation and runtime simplification are implemented in dev-2; automated regression and hardware acceptance are required. Do not install development artifacts on a production router. Automatic recovery qualification remains unchanged.
+`dev` is a work-in-progress candidate, not a release. UI consolidation and runtime simplification are implemented in dev-2; dev-3 fixes incident IDs and desktop layout; automated regression and hardware acceptance are required. Do not install development artifacts on a production router. Automatic recovery qualification remains unchanged.

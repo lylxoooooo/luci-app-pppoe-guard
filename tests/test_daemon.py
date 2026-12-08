@@ -138,6 +138,11 @@ def run_case(name,expected):
   status=(f/'runtime/status').read_text() if (f/'runtime/status').exists() else ''
   passed=out.returncode==0 and actions==expected and ('state=HEALTHY' in log or name in {'carrier','pause','boot_offline'} or (name in {'v6unavailable','dnsfake'} and 'state=DEGRADED' in log))
   if expected and 'ACTION intent=' not in log: passed=False
+  if expected:
+   # Every recovery intent must carry a valid fault/offline incident ID.
+   intents=[line for line in log.splitlines() if ' ACTION intent=' in line]
+   prefix='offline' if name=='native' else 'fault'
+   passed=passed and bool(intents) and all(re.search(r'\bevent='+prefix+r'-[0-9a-f]+-\d+-\d+\s',line) for line in intents)
   if name=='stale' and 'healthy verified' not in log: passed=False
   if name=='cdnchange': passed=passed and log.count('DNS primary endpoint changed')>=3
   if name=='dns_outage': passed=passed and 'DNS resolution=cached' in log and 'dns4=cached' in log

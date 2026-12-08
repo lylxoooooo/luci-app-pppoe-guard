@@ -45,6 +45,7 @@ with sync_playwright() as p:
  assert page.get_by_text('已停用',exact=False).count()==1
  page.evaluate('async()=>{fixture.running="1";fixture.mode="monitor";fixture.reason="monitor_only";fixture.ipv6="healthy";await tick();}')
  assert page.locator('.pg-root').evaluate('(n)=>n.scrollWidth<=n.clientWidth+2')
+ assert 1278<=page.locator('.pg-root').bounding_box()['width']<=1282
  out=os.environ.get('PG_PREVIEW')
  if out:page.screenshot(path=str(Path(out)/'RC4-desktop.png'),full_page=True)
  page.set_viewport_size({'width':390,'height':844})
