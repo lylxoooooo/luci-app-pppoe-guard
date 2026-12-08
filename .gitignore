@@ -1,0 +1,23 @@
+# Build and test outputs
+/dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+/playwright-report/
+/test-results/
+
+# Local firmware and diagnostic material
+*.ipk
+*.apk
+*.bin
+*.img
+*.log
+*.zip
+*.tar
+*.tar.gz
+/local/
+/qwrt_target/
+/firmware/
+/.env
+/.env.*
