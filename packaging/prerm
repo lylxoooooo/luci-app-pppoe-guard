@@ -1,0 +1,13 @@
+#!/bin/sh
+[ -n "$IPKG_INSTROOT" ] && exit 0
+if [ -x /etc/init.d/pppoe-guard ]; then
+ if ! /etc/init.d/pppoe-guard stop; then
+  status=$(ubus -t 3 call service list '{"name":"pppoe-guard"}') || exit 1
+  # Require valid JSON and no remaining service instance, not merely grep failure.
+  [ "$(printf '%s' "$status" | tr -d '[:space:]')" = '{}' ] || exit 1
+ fi
+ if [ "$PKG_UPGRADE" != 1 ]; then
+  /etc/init.d/pppoe-guard disable || { /etc/init.d/pppoe-guard enabled && exit 1; }
+ fi
+fi
+exit 0

@@ -1,0 +1,20 @@
+{
+ "admin/network/pppoe-guard": {
+  "title": "PPPoE Guard",
+  "order": 90,
+  "action": {"type":"firstchild"},
+  "depends": {"acl":["luci-app-pppoe-guard"]}
+ },
+ "admin/network/pppoe-guard/status": {
+  "title":"Status", "order":10,
+  "action":{"type":"view","path":"pppoe-guard/status"}
+ },
+ "admin/network/pppoe-guard/settings": {
+  "title":"Settings", "order":20,
+  "action":{"type":"view","path":"pppoe-guard/settings"}
+ },
+ "admin/network/pppoe-guard/logs": {
+  "title":"Logs", "order":30,
+  "action":{"type":"view","path":"pppoe-guard/logs"}
+ }
+}

@@ -1,0 +1,13 @@
+{
+ "luci-app-pppoe-guard": {
+  "description": "Access PPPoE Guard configuration and sanitized diagnostics",
+  "read": {
+   "uci": ["pppoe-guard"],
+   "ubus": {"pppoe.guard": ["status", "recent", "export_begin", "export_chunk"]}
+  },
+  "write": {
+   "uci": ["pppoe-guard"],
+   "ubus": {"pppoe.guard": ["clear", "pause", "resume", "reload"]}
+  }
+ }
+}

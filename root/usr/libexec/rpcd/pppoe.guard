@@ -1,0 +1,108 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# rpcd executable plugin. Fixed methods/paths, no client-provided shell commands.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+umask 077
+R=/tmp/pppoe-guard
+P=/etc/pppoe-guard-events
+if [ "$1" = list ]; then
+ printf '%s\n' '{"status":{},"recent":{},"export_begin":{},"export_chunk":{"token":"","index":0},"clear":{},"pause":{},"resume":{},"reload":{}}'
+ exit 0
+fi
+[ "$1" = call ] || exit 1
+method=$2
+. /usr/share/libubox/jshn.sh
+reply() { json_init; json_add_string result "$1"; json_dump; }
+fail() { reply "$1"; exit 0; }
+[ ! -L "$R" ] && mkdir -p "$R" && chmod 700 "$R" || fail unavailable
+for f in "$R/log.lock" "$R/export" "$R/export.token" "$R/status" "$R/run.log" "$R/run.log.1" "$P/events.log" "$P/events.log.1" "$R/pause"; do [ ! -L "$f" ] || fail unavailable; done
+# Bound input before decoding; all parameters used as values only.
+input=$(dd bs=4097 count=1 2>/dev/null)
+[ "${#input}" -le 4096 ] || fail bad_request
+lock() { exec 8>"$R/log.lock"; flock -x -w 3 8 || fail busy; }
+unlock() { flock -u 8; }
+case "$method" in
+ status)
+  json_init; json_add_string result ok; json_add_string version 1.0.0-rc3-1
+  json_add_string configured_enabled "$(uci -q get pppoe-guard.main.enabled)"
+  json_add_string configured_autostart "$(uci -q get pppoe-guard.main.autostart)"
+  [ -e "$R/pause" ] && json_add_string paused 1 || json_add_string paused 0
+  read -r mono rest </proc/uptime; mono=${mono%%.*}
+  # A stale status file must not falsely display the service as running.
+  service=$(ubus -t 2 call service list '{"name":"pppoe-guard"}' 2>/dev/null)
+  running=$(jsonfilter -s "$service" -e '@["pppoe-guard"].instances[*].running' 2>/dev/null | head -n 1)
+  [ "$running" = true ] && json_add_string running 1 || json_add_string running 0
+  if [ -r "$R/status" ]; then
+   while IFS='=' read -r k v; do
+    case "$k" in state|mode|compatible|qualified|up|pending|carrier|age|ipv4|ipv6|baseline4|baseline6|baseline_ready|dns4|dns6|failures|attempts|locked|updated|total|dns|errorclass|reason|logok) json_add_string "$k" "$v";; esac
+   done <"$R/status"
+  fi
+  json_add_string now "$mono"
+  json_add_string summary4 "$(cat "$R/summary4" 2>/dev/null | head -c 2048)"
+  json_add_string summary6 "$(cat "$R/summary6" 2>/dev/null | head -c 2048)"
+  json_dump;;
+ recent)
+  lock; result=$(tail -c 12288 "$R/run.log" 2>/dev/null); if [ -z "$result" ]; then result=$(tail -c 12288 "$P/events.log" 2>/dev/null); fi; unlock
+  json_init; json_add_string result ok; json_add_string text "$result"; json_dump;;
+ export_begin)
+  lock
+  # One bounded snapshot, replaced by the next explicit export request. No live-log race.
+  token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || fail unavailable
+  case "$token" in ''|*[!a-f0-9-]*) fail unavailable;; esac
+  {
+   printf 'PPPoE Guard 1.0.0-rc3-1\nExport UTC/local: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+   printf 'Firmware: '; grep '^DISTRIB_RELEASE=' /etc/openwrt_release 2>/dev/null
+   printf 'Build epoch: '; cat /etc/sbe-build-epoch 2>/dev/null
+   printf '=== Configuration (allowlist) ===\n'
+   for k in enabled autostart mode qualified native stale startup settle grace interval timeout failures cooldown retries target4 target6; do
+    # Only plugin settings. No read of /etc/config/network or pppd arguments.
+    val=$(uci -q get "pppoe-guard.main.$k")
+    case "$val" in *[!a-zA-Z0-9.:\ ]*) val=invalid;; esac
+    printf '%s=%s\n' "$k" "$val"
+   done
+   printf '\n=== Latest status ===\n'; cat "$R/status" "$R/summary4" "$R/summary6" 2>/dev/null
+   printf '\n=== Latest numeric endpoint attempts (current round only) ===\n'
+   for d in "$R"/p-[46]-[1-4].detail "$R"/h-[46]-[1-4].detail; do
+    [ -f "$d" ] && [ ! -L "$d" ] || continue
+    printf '%s: ' "${d##*/}"; head -c 1024 "$d"; printf '\n'
+   done
+   for f in "$P/events.log.1" "$P/events.log" "$R/run.log.1" "$R/run.log"; do
+    printf '\n=== %s ===\n' "${f##*/}"
+    [ ! -f "$f" ] || tail -c 524288 "$f"
+   done
+   printf '\n=== End ===\n'
+  } >"$R/export.new" || fail unavailable
+  size=$(wc -c <"$R/export.new") || fail unavailable
+  [ "$size" -le 1600000 ] || { rm -f "$R/export.new"; fail too_large; }
+  mv -f "$R/export.new" "$R/export" && printf '%s\n' "$token" >"$R/export.token" || fail unavailable
+  unlock
+  json_init; json_add_string result ok; json_add_string token "$token"; json_add_int size "$size"; json_add_int chunk 16384; json_add_string filename "pppoe-guard-$(date '+%Y%m%d-%H%M%S').log"; json_dump;;
+ export_chunk)
+  token=$(jsonfilter -s "$input" -e '@.token' 2>/dev/null); index=$(jsonfilter -s "$input" -e '@.index' 2>/dev/null)
+  case "$token" in ''|*[!a-f0-9-]*) fail bad_request;; esac
+  case "$index" in ''|*[!0-9]*|0[0-9]*) fail bad_request;; esac
+  [ "${#index}" -le 3 ] && [ "$index" -le 98 ] || fail bad_request
+  lock
+  [ "$(cat "$R/export.token" 2>/dev/null)" = "$token" ] && [ -f "$R/export" ] || fail expired
+  # Shell variables cannot hold NUL; transport exact bytes as base64.
+  data=$(dd if="$R/export" bs=16384 skip="$index" count=1 2>/dev/null | base64 | tr -d '\n')
+  unlock
+  json_init; json_add_string result ok; json_add_string data "$data"; json_dump;;
+ clear)
+  lock
+  # Clear explicitly only; preserve attempt/cooldown/lock state and inflight marker.
+  [ ! -e "$R/inflight" ] || fail busy
+  for f in "$R/run.log" "$R/run.log.1" "$P/events.log" "$P/events.log.1" "$R/export" "$R/export.token"; do rm -f "$f" || fail unavailable; done
+  printf '%s INFO SERVICE administrator cleared logs\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$R/run.log" || fail unavailable
+  unlock; reply ok;;
+ pause)
+  : >"$R/pause" || fail unavailable; reply ok;;
+ resume)
+  rm -f "$R/pause" || fail unavailable; reply ok;;
+ reload)
+  # Service-only action, never a network reload; UCI changes must already be committed.
+  [ -z "$(uci -q changes pppoe-guard)" ] || fail uncommitted
+  /etc/init.d/pppoe-guard restart >/dev/null 2>&1 || fail service_error; reply ok;;
+ *) fail bad_request;;
+esac

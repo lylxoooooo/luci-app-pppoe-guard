@@ -1,0 +1,23 @@
+#!/bin/sh
+# Never start a service in an offline image-building root.
+[ -n "$IPKG_INSTROOT" ] && exit 0
+# Upgrades retain settings, but require trial qualification again.
+if [ "$PKG_UPGRADE" = 1 ]; then
+ uci -q set pppoe-guard.main.qualified=0 && uci -q set pppoe-guard.main.mode=monitor && uci -q commit pppoe-guard || exit 1
+ # RC1/RC2 numeric target lists are not domain lists. Migrate only the
+ # exact shipped defaults, preserve custom entries and require manual review.
+ for fam in 4 6; do
+  old=$(uci -q get "pppoe-guard.main.target$fam")
+  case "$fam:$old" in
+   '4:223.5.5.5 119.29.29.29 180.76.76.76 114.114.114.114'|'6:2400:3200::1 2402:4e00:: 2400:da00::6666 240c::6666')
+    uci -q delete "pppoe-guard.main.target$fam" || exit 1
+    for host in www.baidu.com www.taobao.com www.jd.com www.qq.com; do uci -q add_list "pppoe-guard.main.target$fam=$host" || exit 1; done;;
+  esac
+ done
+ uci -q commit pppoe-guard || exit 1
+fi
+/etc/init.d/pppoe-guard enable || exit 1
+/etc/init.d/pppoe-guard start || exit 1
+rm -f /tmp/luci-indexcache
+/etc/init.d/rpcd reload >/dev/null 2>&1 || echo 'PPPoE Guard: reload rpcd manually if menu RPC is unavailable.' >&2
+exit 0
