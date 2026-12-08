@@ -100,6 +100,15 @@ def run_case(name,expected):
   for q in ['etc/config','sys/class/net/eth4','sys/class/net/pppoe-wan']:(f/q).mkdir(parents=True,exist_ok=True)
   (f/'sys/class/net/eth4/carrier').write_text('1\n');(f/'sys/class/net/pppoe-wan/ifindex').write_text('17\n');(f/'etc/config/network').write_text('fixture network\n');shutil.copy(ROOT/'root/etc/config/pppoe-guard',f/'etc/config/pppoe-guard')
   s=SRC.replace('PATH=/usr/sbin:/usr/bin:/sbin:/bin',f'PATH={b}:/usr/bin:/bin').replace('R=/tmp/pppoe-guard',f'R={f}/runtime').replace('P=/etc/pppoe-guard-events',f'P={f}/persist').replace('/usr/share/pppoe-guard/decision.sh',str(DEC)).replace('/etc/config/',str(f/'etc/config')+'/').replace('/sys/class/net/',str(f/'sys/class/net')+'/').replace('/tmp/sysupgrade',str(f/'sysupgrade')).replace('/tmp/.failsafe',str(f/'failsafe'))
+  # BusyBox ash builds may execute applets internally rather than search PATH.
+  # Force relocated test commands through explicit shell functions/paths.
+  commands=['id','sleep','sync','nslookup','logger','uci','ubus','jsonfilter','ip','pidof','ping','ping6','ucode']
+  wrappers='\n'.join(n+'() { "'+str(b/n)+'" "$@"; }' for n in commands)
+  s=s.replace('export PATH LC_ALL=C','export PATH LC_ALL=C\n'+wrappers,1)
+  s=s.replace('timeout -k 1 4 nslookup','/usr/bin/timeout -k 1 4 "'+str(b/'nslookup')+'"')
+  s=s.replace('timeout -k 1 3 nslookup','/usr/bin/timeout -k 1 3 "'+str(b/'nslookup')+'"')
+  s=s.replace('timeout -k 1 "$((tout+2))" "$p"','/usr/bin/timeout -k 1 "$((tout+2))" "'+str(b)+'/$p"')
+  s=s.replace('timeout -k 1 "$((tout+2))" ucode','/usr/bin/timeout -k 1 "$((tout+2))" "'+str(b/'ucode')+'"')
   s=re.sub(r'compat\(\) \{\n.*?\n\}', 'compat() { '+('return 1' if name=='mismatch' else 'return 0')+'; }',s,flags=re.S)
   s=re.sub(r'monotime\(\) \{[^\n]*\}',f'monotime() {{ echo $((1000+$(cat {f}/step)*60)); }}',s)
   s=s.replace('while :; do','while [ "$(cat '+str(f/'step')+')" -lt 11 ]; do')
