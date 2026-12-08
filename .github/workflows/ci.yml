@@ -1,4 +1,4 @@
-name: RC3 baseline CI
+name: PPPoE Guard development CI
 
 on:
   push:
@@ -49,6 +49,12 @@ jobs:
         run: python3 tests/test_package.py
       - name: Run RPC regression
         run: python3 tests/test_rpc.py
+      - name: Browser smoke test
+        run: |
+          python3 -m venv /tmp/pg-ui-venv
+          /tmp/pg-ui-venv/bin/pip install playwright==1.56.0
+          /tmp/pg-ui-venv/bin/python -m playwright install --with-deps chromium
+          /tmp/pg-ui-venv/bin/python tests/test_ui.py
       - name: Run daemon regression
         run: python3 tests/test_daemon.py
       - name: Build IPK and generate checksums
@@ -60,7 +66,7 @@ jobs:
       - name: Upload candidate artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: pppoe-guard-ipk
+          name: pppoe-guard-rc4-development-ipk
           path: |
             dist/*.ipk
             dist/SHA256SUMS

@@ -7,7 +7,7 @@ from pathlib import Path
 import argparse, gzip, io, tarfile, hashlib
 P=Path(__file__).resolve().parent
 EPOCH=1796569757
-NAME='luci-app-pppoe-guard_1.0.0~rc3-1_all.ipk'
+NAME='luci-app-pppoe-guard_1.0.0~rc4~dev-1_all.ipk'
 def targz(entries, include_dirs=False):
     out=io.BytesIO()
     with tarfile.open(fileobj=out,mode='w',format=tarfile.GNU_FORMAT) as t:

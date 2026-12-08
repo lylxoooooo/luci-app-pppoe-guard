@@ -7,7 +7,7 @@ umask 077
 R=/tmp/pppoe-guard
 P=/etc/pppoe-guard-events
 C=pppoe-guard.main
-V=1.0.0-rc3-1
+V=1.0.0-rc4-dev-1
 . /usr/share/pppoe-guard/decision.sh
 [ "$(id -u)" = 0 ] || exit 1
 [ ! -L "$R" ] && mkdir -p "$R" && chmod 700 "$R" || exit 1

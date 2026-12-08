@@ -3,37 +3,122 @@
 'require rpc';
 'require poll';
 'require ui';
+'require form';
+'require uci';
 'require pppoe-guard.ui as pg';
+
 const t=pg.t;
 const getStatus=rpc.declare({object:'pppoe.guard',method:'status'});
-const pause=rpc.declare({object:'pppoe.guard',method:'pause'});
-const resume=rpc.declare({object:'pppoe.guard',method:'resume'});
-const reload=rpc.declare({object:'pppoe.guard',method:'reload'});
-const states={HEALTHY:[t('Healthy','健康'),'good'],WAITING:[t('Waiting','等待'),'neutral'],OFFLINE:[t('Offline','离线'),'warn'],CONNECTING:[t('Native dialing','原生拨号中'),'neutral'],SETTLING:[t('Settling','上线保护'),'neutral'],UNKNOWN:[t('Unknown','状态未知'),'warn'],PAUSED:[t('Paused','暂停'),'neutral'],DEGRADED:[t('Partially available','局部异常 / 基线不足'),'warn'],SUSPECT:[t('Suspected outage','疑似假在线'),'warn'],RECOVERING:[t('Recovering','恢复中'),'warn'],INVALID_CONFIG:[t('Invalid configuration','配置错误'),'bad'],STOPPED:[t('Stopped','已停止'),'neutral'],STARTING:[t('Starting','正在启动'),'neutral'],healthy:[t('Reachable','正常'),'good'],failed:[t('Unreachable','不可达'),'bad'],unknown:[t('Unknown','未知'),'neutral'],unqualified:[t('Insufficient baseline','基线不足'),'warn'],disabled:[t('Not enabled','未启用'),'neutral']};
-const reasons={monitor_only:t('Monitor only · no intervention','仅监控 · 不执行恢复'),firmware_unverified:t('Firmware not verified','固件未验证'),trial_not_confirmed:t('Trial not confirmed','真机资格未确认'),recovery_locked:t('Recovery locked','恢复保护已锁定'),journal_error:t('Journal error','执行日志异常'),cooldown:t('Recovery cooldown','恢复冷却中'),baseline_not_ready:t('Baseline not ready','健康基线未就绪'),safety_gate_denied:t('Safety gate denied','安全检查未通过'),watching:t('Monitoring','正常监控'),waiting:t('Waiting','等待'),requested_native:t('Native recovery requested','已请求原生重拨兜底'),requested_stale:t('Stale recovery requested','已请求假在线恢复')};
-const providers={'www.baidu.com':t('Baidu','百度'),'www.taobao.com':t('Taobao','淘宝'),'www.jd.com':t('JD','京东'),'www.qq.com':t('Tencent','腾讯网')};
-function state(s){return states[s]||[t('Unknown','未知'),'neutral'];}
-function duration(v){const s=Number(v);if(v==null||!Number.isFinite(s)||s<0)return '—';let d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+t('d ','天 '):'')+(h?h+t('h ','小时 '):'')+m+t('m','分');}
-function parse(raw){return String(raw||'').trim().split(/\s+/).map(x=>x.match(/^([a-z0-9:.\-]+)@([0-9a-fA-F:.\-]+)=icmp:([a-z]+)\/([a-z0-9_]+)\/(\d+),tcp:([a-z]+)\/([a-z0-9_]+),history:([a-z]+)\/([a-z0-9_]+)\/(\d+),learned:([01])\/([01])$/)).filter(Boolean);}
-function elapsed(now,stamp){const d=Number(now)-Number(stamp);return !stamp||!Number(stamp)||!Number.isFinite(d)||d<0?null:d;}
-function ago(d){return d==null?'—':d<60?d+t(' s ago',' 秒前'):Math.floor(d/60)+t(' min ago',' 分钟前');}
-function probe(v,why,stamp,now,learned,historical){let label,kind;const age=elapsed(now,stamp);
- if(v==='skip'||age===null){label=t('Not tested','未检测');kind='neutral';}
- else if(age>(historical?720:240)){label=t('Expired','结果过期');kind='warn';}
- else switch(v){case'ok':label=why==='refused_reachable'?t('Refused / reachable','拒绝但可达'):why==='alternate_reachable'?t('Alternate reachable','备用地址可达'):t('OK','可达');kind='good';break;case'fail':label=t('No reply','无响应');kind=learned?'bad':'neutral';break;default:label=why==='dns'?t('DNS unavailable','解析未知'):why==='route'||why==='route_changed'?t('Route unknown','路径未知'):t('Unknown','未知');kind='warn';}
- let x=pg.pill(label,kind);x.title=why;return E('div',{'class':'pg-probe-cell'},[x,age!==null?E('div',{'class':'pg-muted pg-probe-age'},[ago(age)]):E('span',{})]);}
-function stack(s,f,live){const key='ipv'+f,raw=live&&['HEALTHY','DEGRADED','SUSPECT','RECOVERING'].includes(s.state)?s['summary'+f]:'',rows=parse(raw),st=live?state(s[key]):state('unknown');const a=(live?s['baseline'+f]:'—')||'—';const [ic,tc]=a.split('/').map(Number);const qualified=ic>=2&&tc>=2;
- const head=pg.head('IPv'+f+' '+t('connectivity','网络连通性'),pg.pill(st[0],st[1]));
- const dns=s['dns'+f];const dn=live&&dns==='ok'?t('Current','已更新'):live&&dns==='cached'?t('Recent cache · numeric checks','近期缓存 · 数字地址复核'):live&&dns==='unknown'?t('Unverified · blocks recovery','未确认 · 禁止恢复'):'—';
- const summary=pg.kv([[t('ICMP / TCP baseline groups','ICMP / TCP 基线组'),a==='0/0'&&live&&s[key]!=='disabled'?t('Learning','正在学习'):a],[t('Baseline','恢复基线'),s[key]==='disabled'?'—':qualified?pg.pill(t('Sufficient','数量充足'),'good'):pg.pill(t('Insufficient','数量不足'),'neutral')],[t('Last completed ICMP round','最近一轮 ICMP 可达'),rows.length?rows.filter(r=>r[3]==='ok').length+' / '+rows.length:'—'],[t('DNS target resolution','目标域名解析'),dn]]);
- const table=rows.length?E('div',{'class':'pg-probe-wrap'},[E('table',{'class':'pg-table'},[E('thead',{},[E('tr',{},[t('Target','检测目标'),'ICMP','TCP'].map(x=>E('th',{},[x])))]),E('tbody',{},rows.map(r=>E('tr',{},[E('td',{},[E('strong',{},[providers[r[1]]||t('Custom','自定义')]),E('div',{'class':'pg-addr'},[r[1]]),r[2]!=='-'?E('div',{'class':'pg-addr'},[r[2]]):E('span',{})]),E('td',{},[probe(r[3],r[4],r[5],s.now,r[11]==='1',false)]),E('td',{},[probe(r[8],r[9],r[10],s.now,r[12]==='1',true)])])))])]):E('div',{'class':'pg-muted','style':'padding:16px 0 4px'},[s[key]==='disabled'?t('IPv6 is disabled.','IPv6 未启用。'):t('No completed probe round.','暂无完整探测结果。')]);
- return pg.card([head,summary,table,E('p',{'class':'pg-muted','style':'margin-top:10px'},[t('TCP: last completed result · refreshed every 10 min or on suspicion','TCP：最近一次实测结果 · 正常时每10分钟或异常时复核')])]);}
-function dashboard(s){const delta=Number(s.now)-Number(s.updated);const live=s.running==='1'&&s.updated!=null&&delta>=0&&delta<240;const st=live?state(s.state):[t('Stopped / stale','已停止或状态过期'),'neutral'];const active=live&&s.up==='true';const mode=s.mode==='auto'?t('Automatic trial','自动恢复试运行'):s.mode==='monitor'?t('Monitor only','仅监控'):'—';const modeDetail=s.mode==='monitor'?t('No WAN actions','不会主动操作 WAN'):s.qualified==='1'?t('Hardware trial confirmed','真机资格已确认'):t('Not authorized','尚未授权');
- return E('div',{},[
-  pg.hero('PPPoE Guard',t('Connection reliability · native PPPoE remains in control','PPPoE 高可靠性守护 · 原生拨号优先'),pg.pill(st[0],st[1])),
-  pg.note(live?(reasons[s.reason]||t('Waiting for decision','等待决策')):t('Service not reporting fresh data.','服务未报告最新数据。')),
-  E('div',{'class':'pg-grid'},[pg.metric(t('Session uptime','PPPoE 在线时长'),active?duration(s.age):'—',active?t('Session online','会话在线'):t('Session not online','会话未在线')),pg.metric(t('Recovery actions','本次开机主动恢复'),live?s.total||'0':'—',t('Attempts in this incident: ','本次故障尝试：')+(live?s.attempts||'0':'—')),pg.metric(t('Operating mode','运行模式'),mode,modeDetail),pg.metric(t('Firmware baseline','固件基准'),s.compatible==='1'?t('Matched','匹配'):t('Unverified','未验证'),'QWRT R26.12.06')]),
-  E('div',{'class':'pg-two'},[stack(s,4,active),stack(s,6,active)]),
-  E('div',{'class':'pg-two'},[pg.card([pg.head(t('Link & session','链路与会话')),pg.kv([[t('WAN carrier','物理 WAN 链路'),live&&s.carrier==='1'?pg.pill(t('Up','正常'),'good'):pg.pill(live&&s.carrier==='0'?t('Down','断开'):t('Unknown','未知'),'neutral')],[t('PPPoE session','PPPoE 会话'),active?pg.pill(t('Online','在线'),'good'):pg.pill(live&&s.pending==='true'?t('Dialing','拨号中'):t('Offline / unknown','离线或未知'),'neutral')],[t('Local DNS (diagnostic)','本地 DNS（诊断）'),pg.pill(...state(live?s.dns:'unknown'))],[t('Consecutive failed rounds','连续失败轮数'),live?s.failures||'0':'—'],[t('Last status update','距状态更新时间'),live?delta+t(' s',' 秒'):'—']])]),pg.card([pg.head(t('Safety & recovery','恢复与安全保护')),pg.kv([[t('Trial qualification','真机资格'),pg.pill(s.qualified==='1'?t('Confirmed','已确认'):t('Not confirmed','未确认'),s.qualified==='1'?'good':'neutral')],[t('Maintenance pause','维护暂停'),pg.pill(s.paused==='1'?t('Paused','已暂停'):t('No','否'),s.paused==='1'?'warn':'neutral')],[t('Recovery lock','恢复保护锁'),pg.pill(s.locked==='1'?t('Locked','已锁定'):t('Not locked','未锁定'),s.locked==='1'?'warn':'neutral')],[t('Execution journal','执行日志'),s.logok==='1'?pg.pill(t('Normal','正常'),'good'):pg.pill(s.logok==='0'?t('Write error','写入失败'):t('Unknown','未知'),'warn')],[t('Learned baseline','历史健康基线'),pg.pill(s.baseline_ready==='1'?t('Established','已建立'):t('Not ready','未就绪'),s.baseline_ready==='1'?'good':'neutral')],[t('Decision','当前决策'),reasons[s.reason]||'—']])])])]);}
-function checked(fn){return fn().then(r=>{if(!r||r.result!=='ok')throw new Error(r&&r.result||'RPC error');}).catch(e=>ui.addNotification(null,E('p',{},[String(e.message||e)]),'error'));}
-return view.extend({load(){return getStatus().catch(()=>({}));},render(s){const body=E('div',{},[dashboard(s)]);const raw=E('pre',{'class':'pg-raw'},[(s.summary4||'—')+'\n'+(s.summary6||'—')]);const update=()=>getStatus().then(v=>{L.dom.content(body,dashboard(v));raw.textContent=(v.summary4||'—')+'\n'+(v.summary6||'—');}).catch(()=>{L.dom.content(body,dashboard({}));raw.textContent='—';});poll.add(update,5);const b=(label,fn)=>pg.button(label,ui.createHandlerFn(this,()=>checked(fn).then(update)));return E('div',{'class':'pg-root'},[pg.style(),body,pg.card([pg.head(t('Maintenance','维护操作')),E('div',{'class':'pg-actions'},[b(t('Pause recovery','暂停恢复'),pause),b(t('Resume monitoring','解除暂停'),resume),b(t('Restart guard only','仅重启守护进程'),reload)]),E('p',{'class':'pg-muted','style':'margin-top:10px'},[t('These actions affect the guard only, not WAN. TCP history is display-only.','这些操作仅影响守护服务，不重启 WAN。TCP 历史结果仅用于展示，不用于恢复决策。')]),E('details',{'style':'margin-top:14px'},[E('summary',{},[t('Raw diagnostics','原始诊断数据')]),raw])])]);},handleSave:null,handleSaveApply:null,handleReset:null});
+const begin=rpc.declare({object:'pppoe.guard',method:'export_begin'});
+const chunk=rpc.declare({object:'pppoe.guard',method:'export_chunk',params:['token','index']});
+function ok(r){if(!r||r.result!=='ok')throw new Error(r&&r.result||'RPC error');return r;}
+function notify(e){ui.addNotification(null,E('p',{},[String(e.message||e)]),'error');}
+async function exportAll(){
+ const meta=ok(await begin()); const size=Number(meta.size), n=Number(meta.chunk);
+ if(!Number.isInteger(size)||size<0||size>1600000||n!==16384||typeof meta.token!=='string')throw new Error('Invalid export metadata');
+ const bytes=new Uint8Array(size);let offset=0;
+ for(let i=0;i<Math.ceil(size/n);i++){
+  const r=ok(await chunk(meta.token,i));const raw=atob(r.data||'');if(raw.length!==Math.min(n,size-offset))throw new Error('Truncated export');
+  for(let j=0;j<raw.length;j++)bytes[offset++]=raw.charCodeAt(j);
+ }
+ if(offset!==size)throw new Error('Incomplete export');
+ const blob=new Blob([bytes],{type:'text/plain;charset=utf-8'});const url=URL.createObjectURL(blob);const a=E('a',{href:url,download:/^pppoe-guard-\d{8}-\d{6}\.log$/.test(meta.filename)?meta.filename:'pppoe-guard.log'});document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+
+const states={
+ HEALTHY:[t('Online','正常'),'good'],
+ STARTING:[t('Starting','正在启动'),'neutral'],
+ SETTLING:[t('Connecting','连接确认中'),'neutral'],
+ CONNECTING:[t('Native dialing','原生拨号中'),'neutral'],
+ WAITING:[t('Waiting','等待'),'neutral'],
+ PAUSED:[t('Paused','已暂停'),'neutral'],
+ OFFLINE:[t('Offline','离线'),'warn'],
+ DEGRADED:[t('Check required','连通性待确认'),'warn'],
+ SUSPECT:[t('Suspected outage','疑似断网'),'warn'],
+ RECOVERING:[t('Recovering','恢复中'),'warn'],
+ INVALID_CONFIG:[t('Invalid configuration','配置错误'),'bad'],
+ UNKNOWN:[t('Unknown','未知'),'neutral'],
+ STOPPED:[t('Stopped','已停止'),'neutral']
+};
+const stackStates={
+ healthy:[t('Online','正常'),'good'],
+ failed:[t('Unreachable','不可达'),'bad'],
+ unknown:[t('Unknown','待确认'),'neutral'],
+ unqualified:[t('Check required','待确认'),'neutral'],
+ disabled:[t('Disabled','未启用'),'neutral']
+};
+const blocked={
+ firmware_unverified:t('Firmware not verified; recovery blocked.','固件未经验证，自动恢复已受限。'),
+ trial_not_confirmed:t('Hardware trial not confirmed; recovery blocked.','真机试运行尚未确认，自动恢复已受限。'),
+ recovery_locked:t('Recovery protection is locked.','已触发恢复次数保护。'),
+ journal_error:t('Log write failed; recovery blocked.','日志写入异常，自动恢复已受限。'),
+ cooldown:t('Recovery cooldown.','恢复冷却中。'),
+ baseline_not_ready:t('Waiting for healthy connection evidence.','正在确认正常连接。'),
+ safety_gate_denied:t('Safety checks prevent intervention.','当前不满足自动恢复条件。')
+};
+function fresh(s){
+ const age=Number(s.now)-Number(s.updated);
+ return s.running==='1' && s.now!=null && s.updated!=null && Number.isFinite(age) && age>=0 && age<240;
+}
+function dashboard(s){
+ const live=fresh(s);
+ const current=live?(states[s.state]||states.UNKNOWN):
+  s.running==='1'?[t('Status stale','状态待更新'),'warn']:
+  s.running==='0'?(s.configured_enabled==='0'?[t('Disabled','已停用'),'neutral']:states.STOPPED):states.UNKNOWN;
+ const stack=f=>pg.pill(...(live?(stackStates[s['ipv'+f]]||stackStates.unknown):stackStates.unknown));
+ const session=live&&s.up==='true'?t('PPPoE connected','PPPoE 会话在线'):
+  live&&s.pending==='true'?t('PPPoE dialing','PPPoE 正在拨号'):
+  live&&s.up==='false'?t('PPPoE disconnected','PPPoE 会话离线'):t('PPPoE status unknown','PPPoE 状态未知');
+ const mode=live&&s.mode==='auto'?t('Automatic recovery trial','自动恢复试运行'):
+  live&&s.mode==='monitor'?t('Monitor only · no intervention','仅监控 · 不执行恢复'):t('Service status unavailable','服务状态待确认');
+ const notice=live&&s.mode==='auto'?blocked[s.reason]:null;
+ return E('div',{'class':'pg-dashboard'},[
+  pg.hero('PPPoE Guard',session,pg.pill(...current)),
+  E('section',{'class':'pg-card'},[
+   E('div',{'class':'pg-overview'},[
+    pg.metric('IPv4',stack(4)),pg.metric('IPv6',stack(6)),
+    pg.metric(t('Recovery actions','异常恢复'),live&&/^\d+$/.test(s.total||'')?s.total+t(' times',' 次'):'—')
+   ]),
+   E('p',{'class':'pg-mode'},[mode]),
+   notice?pg.note(notice):E('span',{})
+  ])
+ ]);
+}
+function makeForm(){
+  const m=new form.Map('pppoe-guard',null,null);
+  const s=m.section(form.NamedSection,'main','guard'); s.anonymous=true; s.addremove=false;
+  s.tab('basic',t('Basic','基本设置')); s.tab('advanced',t('Advanced','高级设置')); s.tab('targets',t('Probe targets','检测目标'));
+  let o;
+  const flag=(key,label,desc,def)=>{let f=s.taboption('basic',form.Flag,key,label,desc);f.rmempty=false;f.default=def;return f;};
+  flag('enabled',t('Enable service','启用守护服务'),t('Stop this service without changing WAN.','仅停止守护服务，不改变 WAN。'),'1');
+  flag('autostart',t('Start at boot','随系统开机启动'),t('Boot does not trigger dialing.','开机启动不会主动拨号。'),'1');
+  o=s.taboption('basic',form.ListValue,'mode',t('Operating mode','运行模式'));o.value('monitor',t('Monitor only (recommended for first install)','仅监控（首次安装推荐）'));o.value('auto',t('Automatic recovery (trial)','自动恢复（试运行）'));o.default='monitor';o.rmempty=false;
+  o=flag('qualified',t('Hardware trial acceptance','确认真机试运行资格'),t('Enable only after verifying interface status, IPv4/IPv6 binding and manual WAN shutdown protection. A down/up pair is not atomic.','仅在验证接口状态、双栈出口绑定和人工断线保护后勾选。down/up 不是原子操作。'),'0');
+  flag('native',t('Native redial stall fallback','原生重拨异常兜底'),t('Only previously healthy, non-pending offline PPPoE with explicit link-exit evidence and no pppd.','仅此前健康、非拨号中、明确链路退出且无 pppd 的离线情况。'),'1');
+  flag('stale',t('Stale online recovery','PPPoE 假在线恢复'),t('Requires qualified multi-provider ICMP/TCP failure; both stacks if IPv6 is configured.','要求经验证的多服务商 ICMP/TCP 全部失败；配置 IPv6 时须双栈共同失败。'),'1');
+  const number=(key,en,cn,min,max,def)=>{const x=s.taboption('advanced',form.Value,key,t(en,cn));x.datatype='range('+min+','+max+')';x.default=String(def);x.rmempty=false;};
+  number('startup','Startup guard (s)','开机/服务启动保护（秒）',60,600,120);number('settle','Online settling (s)','WAN 上线保护（秒）',30,300,60);number('grace','Native stall grace (s)','原生重拨等待（秒）',60,900,120);number('interval','Probe interval (s)','检测间隔（秒）',15,120,30);number('timeout','Probe timeout (s)','单次探测超时（秒）',1,5,2);number('failures','Failed rounds','连续失败轮数',2,5,3);number('cooldown','Base cooldown (s)','恢复冷却基数（秒）',120,900,300);number('retries','Maximum attempts per incident','单次故障最大尝试次数',1,3,3);
+  o=s.taboption('targets',form.DynamicList,'target4',t('IPv4 website targets','IPv4 网站检测目标'),t('2–4 hostnames (or public IPv4 addresses). A records, ICMP and TCP/443.','2–4 个域名（或公网 IPv4 地址）。分别解析 A 记录，检测 ICMP 与 TCP 443。'));o.datatype='or(hostname,ip4addr("nomask"))';o.rmempty=false;
+  o=s.taboption('targets',form.DynamicList,'target6',t('IPv6 website targets','IPv6 网站检测目标'),t('2–4 hostnames (or global IPv6 addresses). AAAA records; unknown providers count as one group.','2–4 个域名（或全球单播 IPv6 地址）。分别解析 AAAA 记录，自定义服务商保守归为一组。'));o.datatype='or(hostname,ip6addr("nomask"))';o.rmempty=false;
+
+ return m;
+}
+return view.extend({
+ load(){return Promise.all([getStatus().catch(()=>({})),uci.load('pppoe-guard')]);},
+ render(data){
+  const body=E('div',{'aria-live':'polite'},[dashboard(data[0]||{})]);
+  const refresh=()=>getStatus().then(s=>L.dom.content(body,dashboard(s))).catch(()=>L.dom.content(body,dashboard({})));
+  poll.add(refresh,5);
+  const download=pg.button(t('Export logs','导出完整日志'),ui.createHandlerFn(this,()=>exportAll().catch(notify)),'primary');
+  const m=makeForm();
+  return Promise.resolve(m.render()).then(node=>E('div',{'class':'pg-root'},[
+   pg.style(),body,
+   pg.card([pg.head(t('Service settings','服务设置')),E('div',{'class':'pg-settings'},[node])]),
+   pg.card([E('div',{'class':'pg-log-action'},[
+    E('div',{},[E('h3',{},[t('Diagnostics','运行日志')]),pg.muted(t('Full diagnostics are exported on demand.','完整日志按需导出，不在页面展示。'))]),
+    download
+   ])]),
+   E('p',{'class':'pg-footer'},['1.0.0 RC4 · '+t('Development preview','开发预览')])
+  ]));
+ }
+});

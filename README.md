@@ -26,3 +26,7 @@ Initial target: Xiaomi BE10000 modified to BE18000, Ao QWRT R26.12.06 time-fixed
 ## License
 
 MIT (independent project implementation only).
+
+## RC4 development branch
+
+`dev` is a work-in-progress candidate, not a release. UI consolidation comes first; the runtime recovery policy is still RC3. Do not install development artifacts on a production router. Automatic recovery qualification remains unchanged.
