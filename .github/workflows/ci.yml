@@ -1,0 +1,68 @@
+name: RC3 baseline CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox jq
+      - name: Check executable modes and shell syntax
+        run: |
+          for f in packaging/postinst packaging/postrm packaging/prerm root/etc/init.d/pppoe-guard root/usr/libexec/rpcd/pppoe.guard root/usr/sbin/pppoe-guard; do
+            test -x "$f" || { echo "Missing executable bit: $f"; exit 1; }
+            busybox ash -n "$f"
+          done
+          busybox ash -n root/usr/share/pppoe-guard/decision.sh
+      - name: Check LuCI JavaScript and JSON syntax
+        run: |
+          node - <<'JS'
+          const fs = require('fs');
+          const path = require('path');
+          function walk(dir) {
+            for (const entry of fs.readdirSync(dir, {withFileTypes:true})) {
+              const p = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(p);
+              else if (p.endsWith('.js')) { new Function(fs.readFileSync(p,'utf8')); console.log(p); }
+              else if (p.endsWith('.json')) { JSON.parse(fs.readFileSync(p,'utf8')); console.log(p); }
+            }
+          }
+          walk('htdocs'); walk('root');
+          JS
+      - name: Run package and migration regression
+        run: python3 tests/test_package.py
+      - name: Run RPC regression
+        run: python3 tests/test_rpc.py
+      - name: Run daemon regression
+        run: python3 tests/test_daemon.py
+      - name: Build IPK and generate checksums
+        run: |
+          python3 build_ipk.py
+          cd dist
+          sha256sum *.ipk > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Upload candidate artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pppoe-guard-ipk
+          path: |
+            dist/*.ipk
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
